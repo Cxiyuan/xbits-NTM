@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -134,7 +133,7 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 	})
 	t.Run("AC-10 plus minus 300s", func(t *testing.T) {
 		f := newFixture(t)
-		v := testVerifier(f.binding, f.seq, testNow)
+		v := testVerifier(t, f.binding, f.seq, testNow)
 		req := f.request(t, http.MethodGet, BaseControlPath+"/control", testNow.Add(-301*time.Second), nil)
 		if _, err := v.Verify(req); CodeOf(err) != CodeClockSkew {
 			t.Fatalf("code = %q", CodeOf(err))
@@ -142,7 +141,7 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 	})
 	t.Run("AC-11 server restart replay", func(t *testing.T) {
 		f := newFixture(t)
-		v := testVerifier(f.binding, f.seq, testNow)
+		v := testVerifier(t, f.binding, f.seq, testNow)
 		req := f.request(t, http.MethodGet, BaseControlPath+"/control", testNow, nil)
 		if _, err := v.Verify(req); err != nil {
 			t.Fatal(err)
@@ -151,7 +150,7 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v2 := testVerifier(f.binding, reopened, testNow)
+		v2 := testVerifier(t, f.binding, reopened, testNow)
 		verified, err := v2.Verify(req)
 		if err != nil || !verified.Idempotent {
 			t.Fatalf("restart retry must be idempotent: err=%v idempotent=%v", err, verified.Idempotent)
@@ -159,7 +158,7 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 	})
 	t.Run("AC-12 fixed verification order", func(t *testing.T) {
 		f := newFixture(t)
-		v := testVerifier(f.binding, f.seq, testNow)
+		v := testVerifier(t, f.binding, f.seq, testNow)
 		req := f.request(t, http.MethodGet, BaseControlPath+"/control", testNow, nil)
 		req.TLS = false
 		v.State = CredentialRevoked
@@ -174,13 +173,13 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 	})
 	t.Run("AC-14 no plaintext fallback", func(t *testing.T) {
 		_, b := testKeyAndBinding(t)
-		if _, err := NewClient(ClientConfig{BaseURL: "http://example/v1/probe-control/v1", TLSConfig: &tls.Config{}, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t)}); CodeOf(err) != CodeTLSRequired {
+		if _, err := NewClient(ClientConfig{BaseURL: "http://example/v1/probe-control/v1", TLSConfig: &tls.Config{}, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSRequired {
 			t.Fatalf("code = %q", CodeOf(err))
 		}
 	})
 	t.Run("AC-15 wrong key seq clock", func(t *testing.T) {
 		f := newFixture(t)
-		v := testVerifier(f.binding, f.seq, testNow)
+		v := testVerifier(t, f.binding, f.seq, testNow)
 		req := f.request(t, http.MethodGet, BaseControlPath+"/control", testNow, nil)
 		req.Header.Set(HeaderKeyID, "other")
 		if _, err := v.Verify(req); CodeOf(err) != CodeKeyIDMismatch {
@@ -195,7 +194,7 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 	})
 	t.Run("AC-17 body size", func(t *testing.T) {
 		f := newFixture(t)
-		v := testVerifier(f.binding, f.seq, testNow)
+		v := testVerifier(t, f.binding, f.seq, testNow)
 		v.MaxBody = 1
 		req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte("xx"))
 		if _, err := v.Verify(req); CodeOf(err) != CodeBodyTooLarge {
@@ -204,61 +203,10 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 	})
 	t.Run("AC-18 strict parse last", func(t *testing.T) {
 		f := newFixture(t)
-		v := testVerifier(f.binding, f.seq, testNow)
+		v := testVerifier(t, f.binding, f.seq, testNow)
 		req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":1,"b":2}`))
 		var dst parseBody
 		if _, err := v.VerifyAndParse(req, &dst); CodeOf(err) != CodeStrictParse {
-			t.Fatalf("code = %q", CodeOf(err))
-		}
-	})
-	t.Run("AC-19 rotation overlap at least 30d", func(t *testing.T) {
-		_, p := approvedBinding(t, "probe-1", 1, testNow)
-		_, n := approvedBinding(t, "probe-1", 2, testNow.Add(time.Minute))
-		plan, err := NewRotationPlan(p, n, testNow)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if plan.OverlapEnd.Sub(testNow) < MinRotationOverlap {
-			t.Fatalf("overlap = %s", plan.OverlapEnd)
-		}
-	})
-	t.Run("AC-20 rotation plan new epoch and first-success early end", func(t *testing.T) {
-		_, p := approvedBinding(t, "probe-1", 1, testNow)
-		_, n := approvedBinding(t, "probe-1", 2, testNow.Add(time.Minute))
-		plan, err := NewRotationPlan(p, n, testNow)
-		if err != nil {
-			t.Fatal(err)
-		}
-		first := testNow.Add(time.Hour)
-		old, err := ApplyRotation(plan, first)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if old.RetireAfter != formatTimestamp(first) {
-			t.Fatalf("retire_after = %s", old.RetireAfter)
-		}
-	})
-	t.Run("AC-21 revocation stops control only audit retained", func(t *testing.T) {
-		audit := testAuditLog(t)
-		if err := audit.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
-			t.Fatal(err)
-		}
-		_, b := approvedBinding(t, "probe-1", 1, testNow)
-		revoked, err := ApplyRevocation(b, RevocationRequest{ProbeID: b.ProbeID, KeyID: b.KeyID}, testNow)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if revoked.Status != BindingRevoked || revoked.CanUse(testNow) {
-			t.Fatal("revocation did not stop control use")
-		}
-		if events, _, err := audit.ReadAll(); err != nil || len(events) != 1 {
-			t.Fatalf("local audit not retained: %v %d", err, len(events))
-		}
-	})
-	t.Run("AC-22 revocation signed dual approval only", func(t *testing.T) {
-		p := revocationPayload()
-		p.ApprovedBy = p.RequestedBy
-		if err := p.Validate(testNow, 300*time.Second); CodeOf(err) != CodeRevocationInvalid {
 			t.Fatalf("code = %q", CodeOf(err))
 		}
 	})
@@ -281,7 +229,7 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 			t.Fatalf("prefix = %s", BaseControlPath)
 		}
 		f := newFixture(t)
-		v := testVerifier(f.binding, f.seq, testNow)
+		v := testVerifier(t, f.binding, f.seq, testNow)
 		v.AllowedSources = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8")}
 		req := f.request(t, http.MethodGet, BaseControlPath+"/control", testNow, nil)
 		req.RemoteIP = "203.0.113.9"
@@ -299,7 +247,3 @@ func mustPublic(t *testing.T, b Binding) []byte {
 	}
 	return pub
 }
-
-// Keep x509 imported in this file for the TLS helper type assertions used by
-// other test files.
-var _ = x509.NewCertPool

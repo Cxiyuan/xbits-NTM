@@ -296,12 +296,33 @@ func TestEnrollmentAuditFailureDoesNotConsumeToken(t *testing.T) {
 	}
 }
 
-func TestTransitionBindingRejectsApprovedDowngrade(t *testing.T) {
-	_, b := testKeyAndBinding(t)
-	for _, status := range []string{BindingPending, BindingRejected} {
-		if _, err := TransitionBinding(b, EnrollmentResponse{ProbeID: b.ProbeID, KeyID: b.KeyID, Status: status}); CodeOf(err) != CodeEnrollRejected {
-			t.Fatalf("%s down-transition code = %q", status, CodeOf(err))
-		}
+func TestEnrollmentRequiresAudit(t *testing.T) {
+	c := &EnrollmentClient{}
+	if _, err := c.EnrollAndBind(context.Background(), EnrollmentRequest{}, Binding{}, "", "", "", nil); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("nil audit code = %q", CodeOf(err))
+	}
+}
+
+func TestFallbackCleanupRetryEntry(t *testing.T) {
+	dir := t.TempDir()
+	fallback := filepath.Join(dir, "fallback")
+	if err := os.Mkdir(fallback, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fallback, "blocker"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveDeliveredToken(fallback); err == nil {
+		t.Fatal("non-empty fallback directory should fail removal")
+	}
+	if err := os.Remove(filepath.Join(fallback, "blocker")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RetryDeliveredTokenCleanup(fallback); err != nil {
+		t.Fatalf("retry cleanup: %v", err)
+	}
+	if _, err := os.Stat(fallback); !os.IsNotExist(err) {
+		t.Fatal("fallback still exists after retry cleanup")
 	}
 }
 

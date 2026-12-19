@@ -65,7 +65,8 @@ func (f fixture) requestAt(t *testing.T, method, path string, ts time.Time, seq 
 	return Request{Method: method, PathAndQuery: path, Header: h, Body: body, TLS: true, RemoteIP: "10.0.0.1"}
 }
 
-func testVerifier(b Binding, seq SeqHighWater, now time.Time) *Verifier {
+func testVerifier(t *testing.T, b Binding, seq SeqHighWater, now time.Time) *Verifier {
+	t.Helper()
 	pub, _ := b.PublicKeyRaw()
 	return &Verifier{
 		ProbeID:   b.ProbeID,
@@ -74,6 +75,7 @@ func testVerifier(b Binding, seq SeqHighWater, now time.Time) *Verifier {
 		State:     CredentialActive,
 		Now:       func() time.Time { return now },
 		HighWater: seq,
+		Audit:     testAuditLog(t),
 		Limiter:   NewRateLimiter(100, time.Minute),
 		EndpointAllowed: func(path string) bool {
 			return path == BaseControlPath+"/control"

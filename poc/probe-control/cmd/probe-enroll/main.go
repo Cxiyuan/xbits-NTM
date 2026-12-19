@@ -35,6 +35,8 @@ func main() {
 		err = runEnroll(os.Args[2:])
 	case "status":
 		err = runStatus(os.Args[2:])
+	case "cleanup-token":
+		err = runCleanupToken(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -46,7 +48,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: probe-enroll <keygen|token|enroll|status> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: probe-enroll <keygen|token|enroll|status|cleanup-token> [flags]")
 }
 
 func requireRoot() error {
@@ -223,6 +225,25 @@ func readToken(path string) (string, error) {
 		return "", err
 	}
 	return token, nil
+}
+
+// runCleanupToken is the explicit retry entry after a fallback plaintext
+// token delete failed post-enrollment.
+func runCleanupToken(args []string) error {
+	if err := requireRoot(); err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("cleanup-token", flag.ContinueOnError)
+	dir := fs.String("dir", probeid.DefaultControlDir, "root-only control directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	paths := probeid.DefaultPaths(*dir)
+	if err := probeid.RetryDeliveredTokenCleanup(paths.TokenFallback); err != nil {
+		return err
+	}
+	fmt.Printf("cleaned=%s\n", paths.TokenFallback)
+	return nil
 }
 
 func runStatus(args []string) error {

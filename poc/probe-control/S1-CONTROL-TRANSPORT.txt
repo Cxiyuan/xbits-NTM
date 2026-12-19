@@ -45,15 +45,15 @@ value. The root-only local binding record is
   key_id             SHA-256 hex of public_key
   public_key         base64 raw Ed25519 public key
   public_key_sha256  same as key_id
-  status             pending | approved | rejected | revoked
+  status             pending | approved | rejected
   binding_epoch      monotonically increasing enrollment epoch
   enrolled_at        RFC3339 UTC seconds
-  approved_at        required for approved/revoked
+  approved_at        required for approved
   expires_at         optional binding expiry
-  retire_after       optional rotation overlap end
-  revoked_at         required for revoked
 
 Only public material is persisted. The private key is a separate 0600 file.
+The deferred rotation/revocation branch may extend this record; this version
+does not write retire_after or revoked_at.
 
 An unsigned 200 enrollment response never mutates the local binding. Pending and
 rejected responses cannot overwrite an approved binding or clear approved_at;
@@ -75,7 +75,9 @@ enrollment token. A token is never pre-generated or burned into an image.
   record fields    schema, sha256, created_at, expires_at, used, binding_epoch
   delivery order   /dev/console -> /dev/tty1 ->
                    /var/lib/xbits-ntm/installer/probe-enrollment-token.txt (0600)
-  success          fallback plaintext file is removed after enrollment
+  success          fallback plaintext file is removed after enrollment; if
+                   removal fails, enrollment still succeeds and
+                   `probe-enroll cleanup-token` is the explicit retry entry
   re-issue         overwrites the record and immediately invalidates the old token
 
 The plaintext token is written once to the active console. It is never logged,
@@ -89,11 +91,12 @@ used; an audit failure leaves the token unused and fails closed.
 4. ENROLLMENT API (PLATFORM DEPENDENCY)
 
 The platform control API is a separate external dependency and is not
-implemented in this repository. Signed revocation and rotation have library
-paths and tests here, but their production control-API entry is deferred to the
-control-API wiring item; the acceptance record must not mark that production
-entry as passed. The probe calls it; the platform owns approval,
-storage and its own firewall/ACL.
+implemented in this repository. This version ships the minimal one-key identity
+only: enrollment and signed control requests. Planned rotation, console
+re-enroll, signed revocation and their production control-API entry are
+deferred to the rotation branch (s1-identity-rotation-deferred); the acceptance
+record must not mark them as passed. The probe calls the platform for
+enrollment and control; the platform owns approval, storage and its firewall/ACL.
 
 Request body (exact fields):
 
@@ -182,7 +185,11 @@ is primary; the time window is secondary and does not replace it.
 Receipt/watermark decision table: the platform stores a global
 `reserved_high_water` and `applied_watermark` plus bounded result bytes
 (status + body) in one atomic record write (latest 256 receipts or 24h). The
-outcome is decided in this order for the request key and sequence:
+receipt payload also has a 200 KiB total base64 budget below the 1 MiB record
+read limit: a write that would exceed it is rejected, and a legacy over-budget
+record is read by evicting the oldest receipts (their sequences become unknown)
+instead of declaring the whole store corrupt. The outcome is decided in this
+order for the request key and sequence:
 
   seq <= applied, same key+seq+digest, receipt present
       -> done, return the stored bytes without execution
@@ -205,11 +212,11 @@ liveness. The lease is at most the request-handling timeout plus margin:
 20 seconds timeout + 10 seconds margin = 30 seconds. A non-current owner or an
 expired lease is converged to request_outcome_unknown before a new sequence is
 accepted, and a process restart performs that convergence before serving any
-new sequence. The applied watermark is monotonic. Only the active signing key
-may create new requests; a retiring key is limited to verifying already
-in-flight work during its overlap. A 409 carries a next_request_seq above both
-watermarks so the retry cannot collide; the client automatically retries only
-that 409 once and never retries 503 busy or 503 unknown.
+new sequence. The applied watermark is monotonic. The approved binding's key is
+the only signing key in this version; there is no rotation or second key. A 409
+carries a next_request_seq above both watermarks so the retry cannot collide;
+the client automatically retries only that 409 once and never retries 503 busy
+or 503 unknown.
 
 Idempotency/N16: the global durable high-water is checked first across all
 keys. Only the same key_id + same request_seq + same canonical request digest
@@ -222,7 +229,7 @@ once; an older seq is still a replay rejection.
 
 Fixed verification order (first failure wins):
   TLS -> size -> credential state -> time/seq -> body hash -> signature ->
-  active-key phase -> rate limit -> endpoint authorization -> strict parse
+  rate limit -> endpoint authorization -> strict parse
 
 7. TLS
 
@@ -243,55 +250,38 @@ CA:TRUE/~99-year self-signed leaf; that profile is an owner-accepted risk
 (PT-01/PT-02). Pinning proves identity, not that the certificate profile is
 safe.
 
-8. ROTATION
+8. DEFERRED: ROTATION, CONSOLE RE-ENROLL AND RECOVERY
 
-Rotation is a new enrollment with a higher binding_epoch and a new locally
-generated key. The old key remains usable for a 30-day hard overlap measured from the
-rotation_started_at (the new key installation/rotation start), or until the new
-key is committed, whichever comes first. A key approved more than 30 days
-before the rotation still gets the full 30-day post-rotation window;
-retire_after is never silently reduced to now. The phase machine is
-stable(old signs) -> rotating(new uploaded/pending, old still signs) ->
-committed(new signs; the platform no longer accepts the old key). Commit
-requires a platform-signed ACK that echoes the new key_id; an approval-only ACK
-also requires one platform-accepted new-key request as switch evidence. The
-commit is persisted before old-key signing stops, is a one-way door, and has no
-automatic fallback: recovery is an operator re-approval of the old key on the
-platform. If the 30-day window expires without commit, the pending new key at the fixed
-path /var/lib/xbits-ntm/control/probe-rotation-pending.key (0600) is overwritten,
-fsynced, removed and its directory fsynced; the platform upload is
-abandoned/cancelled through the explicit RotationAbandoner call point (an
-unimplemented platform reports `unwired`, never success) and the local state
-returns to stable with the old key still signing; a late approval cannot change
-the state machine. Re-enroll is required only if the old key itself is unusable.
-Console re-enroll (new key pair plus higher binding_epoch from the CLI) is NOT
-implemented in this PR. The CLI exposes only keygen/token/enroll/status and
-enroll reuses the existing key/binding; console re-enroll is deferred to the
-control API wiring item. A pending or failed rotation leaves the last valid
-binding intact and keeps the old key usable until its boundary.
+This version ships exactly one approved binding and one locally generated key.
+Planned rotation, the 30-day overlap, signed ACK commit, pending-key
+destruction, console re-enroll and any second signing key are NOT implemented
+here. Their state machine, tests and design history are preserved on the backup
+branch s1-identity-rotation-deferred. No local CLI verb or unsigned enrollment
+response can change the local binding; the only local bind path is a
+single-use token plus a platform-approved enrollment.
 
-9. REVOCATION AND 401/403 SEMANTICS
+Residual risk accepted by the owner: because rotation is not planned in this
+version, the same probe private key remains valid for the life of the binding.
+The platform certificate profile is the fixed CA:TRUE/~99-year golden fixture
+(PT-01/PT-02), so the probe identity and pin are effectively permanent unless
+the platform removes trust. Recovery is only platform-side removal of the
+probe's trust plus an on-site root `keygen`/`token`/`enroll` cycle. This version
+cannot remotely revoke, rotate or recover a probe key.
 
-Revocation is driven only by a platform-signed revocation object (Ed25519 over
-the revocation payload with its own time window). Emergency revocation requires
-two distinct approvers, an approver timestamp not before the request time, and
-a reason code from:
+9. 401/403 AND NO REMOTE REVOCATION
 
-  key_compromise, device_lost, device_stolen, operator_request,
-  rotation_complete, decommission
+401 and 403 are unsigned signals. They fail only the current request
+and drive backoff/alerting. They must not clear an approved or pending verified
+state, must not change an accepted binding, must not drop a pending command and
+must not be interpreted as revocation. A pending command is applied only by its
+validated control object.
 
-The payload names probe_id, key_id, requested_by, approved_by, requested_at,
-approved_at and end_rotation_early. The platform signature is verified before
-any local state change. The production control-API entry for signed revocation
-and rotation is a separate wiring item; this PR provides only the library path
-and tests and does not claim that production entry as delivered.
-
-401 and 403 are unsigned signals. They fail only the current request and drive
-backoff/alerting. They must not clear an approved or pending verified state, and
-they must not be interpreted as revocation. Only not-yet-sent outbound requests
-may be dropped from the local queue. A revocation stops the control plane only:
-packet capture continues, the local identity audit ledger is retained and no
-capture or audit data is deleted.
+This version has no signed revocation object, no dual-approver revocation and
+no remote revoke/rotate/recover path. A compromised or lost probe key is
+recovered only by removing the probe's trust on the platform and re-running
+root keygen/token/enroll on site. Revocation, when it lands on the deferred
+branch, stops the control plane only: packet capture continues and the local
+identity audit ledger is retained.
 
 10. RATE, SIZE AND STRICT PARSE
 
@@ -307,12 +297,14 @@ replayed.
 
 The local identity audit is an append-only, fsynced, SHA-256 hash-chained JSONL
 ledger at /var/lib/xbits-ntm/control/probe-identity-audit.jsonl (0600). Audit is
-fail-closed: a required append failure (disk full, broken chain, symlink) makes
-the enrollment/authentication/command path fail instead of continuing. Rotation
-expiry records probe.rotation_expired as the alert signal; the local rotation
-record is persisted before the event so a late platform approval cannot revive
-the destroyed pending key. Event
-types:
+fail-closed: audit is mandatory at every constructor/entry point (a nil ledger
+is rejected), authorization is recorded before a handler executes, and a
+required append failure (disk full, broken chain, symlink) makes the
+enrollment/authentication/command path fail instead of continuing. A ledger may
+rotate across generations: older generations are preserved, the new generation
+continues the previous generation's hash chain, and restart validates the whole
+chain. Each generation is capped at 4 MiB, while the total preserved history
+may exceed 4 MiB after restart. Event types emitted by this version:
 
   enrollment.token_issued
   enrollment.token_consumed
@@ -321,14 +313,15 @@ types:
   probe.auth_failed
   probe.replay
   probe.rejected
-  probe.rotation_expired
-  probe.key_rotated      reserved for control-API wiring (not emitted here)
-  probe.key_revoked      reserved for control-API wiring (not emitted here)
+  probe.enroll_cleanup_failed
+  probe.request_intent
+  probe.request_outcome
 
 Each event carries seq, event_id, occurred_at, type, probe_id, key_id, reason,
 remote_ip, prev_hash and entry_hash. The ledger never contains the token,
 private key, signature bytes or request body. It is independent of the frozen
-control audit batch; a revocation or transport failure does not delete it.
+control audit batch; a transport failure or local cleanup failure does not
+delete it.
 
 12. LISTENING SURFACE AND FIREWALL SOURCE LIMIT (E-3, KNOWN DEVIATION)
 
@@ -355,10 +348,14 @@ dependencies; this repository does not claim they are shipped here.
 
 14. ACCEPTANCE MATRIX (AC-01 .. AC-24)
 
-Status: AC-13/AC-14/AC-15 are deferred/partial for the signed
-revocation/rotation production control-API entry; only their contract/library
-coverage exists here. AC-20 console re-enroll is likewise deferred to the
-control API wiring item. Do not mark those production entries as passed.
+Status: this PR is the minimal one-key identity set. Planned rotation/overlap/
+commit, console re-enroll, signed revocation/dual approval, last-apply
+projection (#116) and UI (item310) are DEFERRED to the backup branch
+s1-identity-rotation-deferred and their follow-up items; they are not part of
+AC-01..AC-18/AC-23/24 and must not be marked passed. In the review tracker the
+deferred rotation/revocation/console controls are labelled AC-13/AC-14/AC-15;
+those tracker labels are distinct from this matrix's TLS AC-13/AC-14/AC-15,
+which remain shipped and tested.
 
 AC-01  Local Ed25519 key generation; private file 0600 root-only.
 AC-02  Token is 32 CSPRNG bytes -> 43 base64url chars, TTL 900s, single use,
@@ -379,13 +376,6 @@ AC-15  Wrong key_id, wrong probe_id, bad signature, wrong seq, clock skew.
 AC-16  Rate limit after authentication; 429 has Retry-After.
 AC-17  Body/response size limits enforced before parsing.
 AC-18  Strict JSON parse is the last verification step.
-AC-19  Rotation overlap is at least 30 days.
-AC-20  Console re-enroll uses a new key and higher binding_epoch; a signed
-       installed ACK (or approval plus platform-accepted new-key request)
-       commits the new key; expiry without commit destroys the pending new key,
-       abandons the platform upload and returns to stable with the old key.
-AC-21  Revocation stops control only; capture continues and local audit remains.
-AC-22  Revocation requires a signed object with two distinct approvers.
 AC-23  401/403 are unsigned signals: this request fails, state stays, no revoke.
 AC-24  Path prefix is exactly /v1/probe-control/v1; non-firewall source direct
        connections are rejected by source policy/firewall.
@@ -401,16 +391,16 @@ R5  request_seq high-water is persisted atomically with fsync before send.
 R6  Sequence write failure means no send (fail closed).
 R7  +/-300s time window is secondary to the persisted sequence.
 R8  Platform restart cannot replay an accepted request.
-R9  Rotation overlap is at least 30 days.
-R10 Console re-enroll creates a new key and binding epoch.
-R11 Revocation stops only the control plane; capture and audit continue.
+R9  DEFERRED: rotation overlap/commit (backup branch).
+R10 DEFERRED: console re-enroll (backup branch).
+R11 DEFERRED: signed revocation (backup branch); 401/403 stay unsigned signals.
 R12 Failure keeps the last valid key; no cleartext or HMAC downgrade.
 R13 Verification order is TLS -> size -> credential -> time/seq -> body hash ->
     signature -> rate -> endpoint -> strict parse.
 R14 Rate limiting is after authentication and returns 429/Retry-After.
 R15 Body/response size limits are enforced.
 R16 Parsing is strict and last.
-R17 Audit records auth/replay/rotation/revocation without secrets.
+R17 Audit records enrollment/auth/replay/cleanup without secrets.
 R18 Concurrent requests get unique durable sequences; a sequence is never reused.
 
 16. NEGATIVE MATRIX N1..N16
@@ -425,7 +415,7 @@ N7   Wrong key_id or probe_id.
 N8   Replayed/old request_seq.
 N9   Timestamp outside the 300s window.
 N10  Platform restart then replay.
-N11  Request after signed revocation.
+N11  DEFERRED: signed revocation (this version has no remote revoke).
 N12  Missing TLS.
 N13  Certificate/leaf-DER pin mismatch.
 N14  Plaintext or redirect downgrade attempt.
@@ -439,16 +429,16 @@ N16  Global high-water first: same key + same seq + same digest is an
 Go package: poc/probe-control/internal/probeid
 CLI:        poc/probe-control/cmd/probe-enroll
 Tests:      internal/probeid/*_test.go, including
-            TestAcceptanceAC01ToAC24, the verifier negative matrix,
-            sequence restart/concurrency, the five-state receipt/watermark
-            decision table, per-key in-flight serialization and lease expiry,
-            cross-key seq rejection and N16 same-key idempotent retry, token
-            single-use/expiry/concurrent
-            double-spend, audit fail-closed, rotation 31-day-old-key overlap,
-            D-a expiry-to-stable/late-ACK rejection, D-b rollback tolerance and
-            in-process monotonic window, D-d signed installed ACK/switch
-            evidence, duplicate-JSON rejection, TTY fallback and TLS/client
-            401/403 state retention. TestLeafDERPinMatchesFixedPlatformTrustGolden
+            TestAcceptanceAC01ToAC24 (minimal AC-01..AC-18/AC-23/24),
+            the verifier negative matrix, sequence restart/concurrency, the
+            five-state receipt/watermark decision table, per-key in-flight
+            serialization and lease expiry, cross-key seq rejection and N16
+            same-key idempotent retry, token single-use/expiry/concurrent
+            double-spend, audit fail-closed/authorization-before-execution,
+            multi-generation ledger rotation and restart across 4 MiB,
+            receipt byte-budget and directory-fsync EIO readback, duplicate-JSON
+            rejection, TTY fallback and TLS/client 401/403 state retention.
+            TestLeafDERPinMatchesFixedPlatformTrustGolden
             uses the same certificate fixture and positive/negative pin vectors
             as #116. cmd/probe-enroll/enroll_test.go drives the real enroll CLI
             path with an injected audit append failure and asserts state is

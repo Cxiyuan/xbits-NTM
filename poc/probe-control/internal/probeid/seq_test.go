@@ -1,6 +1,7 @@
 package probeid
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -453,5 +454,71 @@ func TestSeqAppliedWatermarkIsMonotonic(t *testing.T) {
 	rec = readSeqRecord(t, s)
 	if rec.AppliedWatermark != 6 || rec.ReservedHighWater != 6 {
 		t.Fatalf("final watermarks = %+v", rec)
+	}
+}
+
+func TestSeqReceiptWriteBudget(t *testing.T) {
+	s := testSeqStore(t)
+	large := bytes.Repeat([]byte("x"), 200*1024)
+	if _, err := s.Commit("key", 1, "digest-large", large, testNow); CodeOf(err) != CodeSeqPersist {
+		t.Fatalf("single >200KiB receipt code = %q", CodeOf(err))
+	}
+	if current, _ := s.Current(); current != 0 {
+		t.Fatalf("rejected oversized receipt advanced high-water to %d", current)
+	}
+	if _, err := s.Commit("key", 1, "digest-1", []byte("receipt-1"), testNow); err != nil {
+		t.Fatalf("normal receipt after rejection: %v", err)
+	}
+	for i := 2; i <= MaxSeqReceipts+1; i++ {
+		receipt := bytes.Repeat([]byte("r"), 1024)
+		if _, err := s.Commit("key", uint64(i), fmt.Sprintf("digest-%d", i), receipt, testNow); err != nil {
+			t.Fatalf("1KiB receipt %d: %v", i, err)
+		}
+	}
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > MaxSeqRecordBytes {
+		t.Fatalf("sequence record = %d bytes, over read limit %d", len(raw), MaxSeqRecordBytes)
+	}
+	rec := readSeqRecord(t, s)
+	total := 0
+	for _, r := range rec.Receipts {
+		total += receiptBudget(r)
+	}
+	if total > MaxSeqReceiptBytes {
+		t.Fatalf("receipt budget = %d, over cap %d", total, MaxSeqReceiptBytes)
+	}
+	_, err = s.Commit("key", 1, "digest-1", nil, testNow)
+	var unknown *ResultUnknownError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("evicted oldest receipt = %#v, want unknown", err)
+	}
+}
+
+func TestSeqDirSyncEIOReadbackReturnsCommittedWarning(t *testing.T) {
+	s := testSeqStore(t)
+	old := fsyncDirFile
+	fsyncDirFile = func(f *os.File) error { return errors.New("injected directory fsync EIO") }
+	defer func() { fsyncDirFile = old }()
+	result, err := s.Commit("key", 1, "digest-1", []byte("receipt-1"), testNow)
+	if err != nil {
+		t.Fatalf("committed write reported failure: %v", err)
+	}
+	if result.Warning == nil {
+		t.Fatal("missing committed-warning")
+	}
+	var dirErr *DirSyncError
+	if !errors.As(result.Warning, &dirErr) {
+		t.Fatalf("warning = %#v, want DirSyncError", result.Warning)
+	}
+	if !bytes.Equal(result.Receipt, []byte("receipt-1")) {
+		t.Fatalf("receipt = %q", result.Receipt)
+	}
+	fsyncDirFile = old
+	rec := readSeqRecord(t, s)
+	if len(rec.Receipts) != 1 || !bytes.Equal(rec.Receipts[0].Receipt, []byte("receipt-1")) {
+		t.Fatalf("readback did not confirm the receipt: %+v", rec.Receipts)
 	}
 }

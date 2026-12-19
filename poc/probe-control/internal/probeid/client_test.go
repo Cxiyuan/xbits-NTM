@@ -115,7 +115,7 @@ func TestClient401And403DoNotClearStateOrInferRevoke(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, e := range events {
-				if e.Type == AuditKeyRevoked {
+				if e.Type == "probe.key_revoked" {
 					t.Fatal("401/403 inferred revocation")
 				}
 			}
@@ -125,16 +125,16 @@ func TestClient401And403DoNotClearStateOrInferRevoke(t *testing.T) {
 
 func TestClientNoPlaintextAndStrictTLS(t *testing.T) {
 	_, b := testKeyAndBinding(t)
-	if _, err := NewClient(ClientConfig{BaseURL: "http://127.0.0.1:1/v1/probe-control/v1", Key: KeyPair{}, Binding: b, Seq: testSeqStore(t)}); CodeOf(err) != CodeTLSRequired {
+	if _, err := NewClient(ClientConfig{BaseURL: "http://127.0.0.1:1/v1/probe-control/v1", Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSRequired {
 		t.Fatalf("nil tls code = %q", CodeOf(err))
 	}
-	if _, err := NewClient(ClientConfig{BaseURL: "http://127.0.0.1:1/v1/probe-control/v1", TLSConfig: &tls.Config{}, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t)}); CodeOf(err) != CodeTLSRequired {
+	if _, err := NewClient(ClientConfig{BaseURL: "http://127.0.0.1:1/v1/probe-control/v1", TLSConfig: &tls.Config{}, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSRequired {
 		t.Fatalf("http code = %q", CodeOf(err))
 	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer server.Close()
 	kp, b := testKeyAndBinding(t)
-	if _, err := NewClient(ClientConfig{BaseURL: server.URL + "/wrong", TLSConfig: pinnedConfigForServer(t, server), Key: kp, Binding: b, Seq: testSeqStore(t)}); CodeOf(err) != CodeConfig {
+	if _, err := NewClient(ClientConfig{BaseURL: server.URL + "/wrong", TLSConfig: pinnedConfigForServer(t, server), Key: kp, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeConfig {
 		t.Fatalf("wrong path code = %q", CodeOf(err))
 	}
 }
@@ -186,7 +186,7 @@ func TestClientDoesNotSendWhenSeqWriteFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewClient(ClientConfig{BaseURL: server.URL, TLSConfig: pinnedConfigForServer(t, server), Key: kp, Binding: b, Seq: seq, Clock: func() time.Time { return testNow }})
+	c, err := NewClient(ClientConfig{BaseURL: server.URL, TLSConfig: pinnedConfigForServer(t, server), Key: kp, Binding: b, Seq: seq, Audit: testAuditLog(t), Clock: func() time.Time { return testNow }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestClientDoesNotRetryBusyOrUnknown(t *testing.T) {
 	if err == nil {
 		t.Fatal("busy response unexpectedly succeeded")
 	}
-	if he, ok := err.(*HTTPError); !ok || he.Status != http.StatusServiceUnavailable || he.RetryAfter != 10*time.Second {
+	if he, ok := err.(*HTTPError); !ok || he.Status != http.StatusServiceUnavailable || he.RetryAfter != 10*time.Second || he.Code != CodeResultUnknown {
 		t.Fatalf("busy error = %#v", err)
 	}
 	if got := atomic.LoadInt32(&calls); got != 1 {
@@ -316,13 +316,60 @@ func TestClientFailsClosedWhenAuditBroken(t *testing.T) {
 	}
 }
 
-func TestClientOutcomeAuditFailureIsResultUnknown(t *testing.T) {
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Corrupt the ledger after intent was written and before the response
-		// outcome is recorded.
-		_ = os.WriteFile("", nil, 0o600)
-		_, _ = w.Write([]byte(`{"ok":true}`))
+func TestClientPost2xxReadFailuresAreResultUnknown(t *testing.T) {
+	t.Run("oversized response", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("0123456789"))
+		})
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		c, _ := newSignedTestClient(t, server, handler)
+		c.maxBody = 4
+		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
+			t.Fatalf("oversized 2xx code = %q", CodeOf(err))
+		}
 	})
+	t.Run("truncated response", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("response writer is not a hijacker")
+				return
+			}
+			conn, buf, err := hijacker.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 32\r\n\r\nshort")
+			_ = buf.Flush()
+			_ = conn.Close()
+		})
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		c, _ := newSignedTestClient(t, server, handler)
+		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
+			t.Fatalf("truncated 2xx code = %q", CodeOf(err))
+		}
+	})
+}
+
+func TestClientRequiresAudit(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	server := httptest.NewTLSServer(handler)
+	defer server.Close()
+	kp, b := testKeyAndBinding(t)
+	if _, err := NewClient(ClientConfig{
+		BaseURL: server.URL, TLSConfig: pinnedConfigForServer(t, server),
+		Key: kp, Binding: b, Seq: testSeqStore(t),
+	}); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("nil audit code = %q", CodeOf(err))
+	}
+}
+
+func TestClientOutcomeAuditFailureWarnsAfterKnownSuccess(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
 	server := httptest.NewTLSServer(handler)
 	defer server.Close()
 	c, audit := newSignedTestClient(t, server, handler)
@@ -332,7 +379,11 @@ func TestClientOutcomeAuditFailureIsResultUnknown(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 	server.Config.Handler = handler
-	if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
-		t.Fatalf("code = %q", CodeOf(err))
+	data, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
+	if err != nil {
+		t.Fatalf("known 2xx outcome must not fail on a post-commit audit warning: %v", err)
+	}
+	if string(data) != `{"ok":true}` || c.AuditWarning() == nil {
+		t.Fatalf("data=%q warning=%v", data, c.AuditWarning())
 	}
 }

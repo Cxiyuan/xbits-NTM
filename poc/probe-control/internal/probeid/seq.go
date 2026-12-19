@@ -2,6 +2,7 @@ package probeid
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,6 +16,13 @@ const (
 	SchemaRequestSeq = "xbits.probe-control.request-seq.v1"
 	MaxSeqReceipts   = 256
 	SeqReceiptTTL    = 24 * time.Hour
+	// MaxSeqReceiptBytes caps the base64-encoded receipt payload in the
+	// sequence record, leaving room for JSON metadata below the read limit.
+	MaxSeqReceiptBytes = 200 * 1024
+	// MaxSeqRecordBytes is deliberately above MaxSeqReceiptBytes so a legacy
+	// record with an over-budget receipt can still be read, pruned and reported
+	// as unknown instead of infecting the whole store as corrupt.
+	MaxSeqRecordBytes = 1024 * 1024
 
 	// SeqRequestTimeout is the frozen upper bound for handling one control
 	// request. The in-flight lease is that timeout plus a fixed safety margin;
@@ -63,6 +71,9 @@ type CommitResult struct {
 	Receipt        []byte
 	NextRequestSeq uint64
 	Idempotent     bool
+	// Warning means the result is committed but the directory fsync failed;
+	// the bytes were read back and matched before this warning was set.
+	Warning error
 }
 
 // Reservation is the durable server-side in-flight token returned by Begin.
@@ -73,6 +84,7 @@ type Reservation struct {
 	Digest    string
 	Owner     string
 	StartedAt time.Time
+	Warning   error
 }
 
 // ResultUnknownError means the request outcome cannot be proven. It is used
@@ -134,6 +146,12 @@ type SeqHighWater interface {
 type SeqReserver interface {
 	Begin(keyID string, seq uint64, digest string, now time.Time) (Reservation, *CommitResult, error)
 	Complete(res Reservation, receipt []byte, now time.Time) (CommitResult, error)
+}
+
+// SeqAbandoner lets an authorization failure release a freshly reserved
+// request as request_outcome_unknown without executing it.
+type SeqAbandoner interface {
+	Abandon(res Reservation, now time.Time) error
 }
 
 type SeqStoreAPI interface {
@@ -231,7 +249,7 @@ func (s *SeqStore) readLocked() (seqRecord, error) {
 		return seqRecord{}, failWrap(CodeSeqCorrupt, "seq.read", err)
 	}
 	var rec seqRecord
-	if err := decodeStrictJSON(raw, 256*1024, &rec); err != nil {
+	if err := decodeStrictJSON(raw, MaxSeqRecordBytes, &rec); err != nil {
 		return seqRecord{}, failWrap(CodeSeqCorrupt, "seq.parse", err)
 	}
 	if rec.Schema != SchemaRequestSeq || rec.ProbeID != s.probeID {
@@ -248,6 +266,12 @@ func (s *SeqStore) readLocked() (seqRecord, error) {
 	return rec, nil
 }
 
+func receiptBudget(r seqReceipt) int {
+	// JSON stores []byte as base64; include a fixed allowance for the field
+	// names and metadata around each receipt.
+	return base64.StdEncoding.EncodedLen(len(r.Receipt)) + 256
+}
+
 func pruneReceipts(in []seqReceipt, now time.Time) []seqReceipt {
 	out := make([]seqReceipt, 0, len(in))
 	cutoff := now.UTC().Add(-SeqReceiptTTL)
@@ -260,6 +284,17 @@ func pruneReceipts(in []seqReceipt, now time.Time) []seqReceipt {
 	}
 	if len(out) > MaxSeqReceipts {
 		out = out[len(out)-MaxSeqReceipts:]
+	}
+	total := 0
+	for i := len(out) - 1; i >= 0; i-- {
+		total += receiptBudget(out[i])
+		if total > MaxSeqReceiptBytes {
+			// Drop the oldest receipt and everything before it. If one receipt
+			// alone is over budget it is dropped too, yielding unknown rather
+			// than a corrupt-store error.
+			out = out[i+1:]
+			break
+		}
 	}
 	return out
 }
@@ -274,7 +309,14 @@ func (s *SeqStore) writeLocked(rec seqRecord) error {
 	if err != nil {
 		return failWrap(CodeSeqPersist, "seq.marshal", err)
 	}
+	if len(raw) > MaxSeqRecordBytes {
+		return fail(CodeSeqPersist, "seq.record_too_large")
+	}
 	if err := atomicWriteProtected(s.path, raw); err != nil {
+		var dirErr *DirSyncError
+		if errors.As(err, &dirErr) {
+			return err
+		}
 		return failWrap(CodeSeqPersist, "seq.write", err)
 	}
 	return nil
@@ -497,10 +539,16 @@ func (s *SeqStore) Begin(keyID string, seq uint64, digest string, now time.Time)
 		KeyID: keyID, Seq: seq, Digest: digest, RecordedAt: started,
 		Owner: s.owner, StartedAt: started,
 	})
+	reservation := Reservation{KeyID: keyID, Seq: seq, Digest: digest, Owner: s.owner, StartedAt: now.UTC()}
 	if err := s.writeLocked(rec); err != nil {
+		var dirErr *DirSyncError
+		if errors.As(err, &dirErr) {
+			reservation.Warning = err
+			return reservation, nil, nil
+		}
 		return Reservation{}, nil, err
 	}
-	return Reservation{KeyID: keyID, Seq: seq, Digest: digest, Owner: s.owner, StartedAt: now.UTC()}, nil, nil
+	return reservation, nil, nil
 }
 
 // Complete resolves a Begin reservation. A missing/expired/foreign reservation
@@ -519,6 +567,9 @@ func (s *SeqStore) Complete(res Reservation, receipt []byte, now time.Time) (Com
 		return CommitResult{}, err
 	}
 	defer lock.release()
+	if receiptBudget(seqReceipt{Receipt: receipt}) > MaxSeqReceiptBytes {
+		return CommitResult{}, fail(CodeSeqPersist, "receipt_too_large")
+	}
 	rec, err := s.readLocked()
 	if err != nil {
 		return CommitResult{}, err
@@ -583,16 +634,62 @@ func (s *SeqStore) Complete(res Reservation, receipt []byte, now time.Time) (Com
 	if rec.ReservedHighWater < res.Seq {
 		rec.ReservedHighWater = res.Seq
 	}
+	result := CommitResult{State: CommitDone, Receipt: append([]byte(nil), receipt...)}
 	if err := s.writeLocked(rec); err != nil {
+		var dirErr *DirSyncError
+		if errors.As(err, &dirErr) {
+			result.Warning = err
+			return result, nil
+		}
 		return CommitResult{}, err
 	}
-	return CommitResult{State: CommitDone, Receipt: append([]byte(nil), receipt...)}, nil
+	return result, nil
+}
+
+// Abandon releases a reservation that will never execute, recording it as
+// request_outcome_unknown by advancing the applied watermark.
+func (s *SeqStore) Abandon(res Reservation, now time.Time) error {
+	if res.KeyID == "" || res.Seq == 0 {
+		return fail(CodeSeqReplay, "request_seq")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lock, err := acquireLock(s.lock)
+	if err != nil {
+		return err
+	}
+	defer lock.release()
+	rec, err := s.readLocked()
+	if err != nil {
+		return err
+	}
+	for i := range rec.Pending {
+		p := rec.Pending[i]
+		if p.KeyID != res.KeyID || p.Seq != res.Seq {
+			continue
+		}
+		if p.Owner != res.Owner {
+			return &ResultUnknownError{KeyID: res.KeyID, Seq: res.Seq, Digest: res.Digest}
+		}
+		rec.Pending = append(rec.Pending[:i], rec.Pending[i+1:]...)
+		if p.Seq > rec.AppliedWatermark {
+			rec.AppliedWatermark = p.Seq
+		}
+		return s.writeLocked(rec)
+	}
+	return &ResultUnknownError{KeyID: res.KeyID, Seq: res.Seq, Digest: res.Digest}
 }
 
 // Commit is the one-shot server helper: Begin (durable in-flight) then
 // Complete (durable result). A concurrent second request observes the in-flight
 // record and gets busy rather than executing alongside the first.
 func (s *SeqStore) Commit(keyID string, seq uint64, digest string, receipt []byte, now time.Time) (CommitResult, error) {
+	if receiptBudget(seqReceipt{Receipt: receipt}) > MaxSeqReceiptBytes {
+		return CommitResult{}, fail(CodeSeqPersist, "receipt_too_large")
+	}
 	res, existing, err := s.Begin(keyID, seq, digest, now)
 	if err != nil {
 		return CommitResult{}, err

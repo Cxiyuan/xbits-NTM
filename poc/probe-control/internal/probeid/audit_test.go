@@ -163,3 +163,141 @@ func TestAuditReadRejectsBadModeAndHardlink(t *testing.T) {
 		t.Fatalf("nlink2 code = %q", CodeOf(err))
 	}
 }
+
+func TestAuditRotationPreservesGenerationsAndChain(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "probe-identity-audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.limit = 512
+	for i := 0; i < 12; i++ {
+		if err := l.Append(AuditEvent{
+			OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK,
+			ProbeID: "probe-1", KeyID: "key-1", Reason: "event",
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	if _, err := os.Stat(path + ".1"); err != nil {
+		t.Fatalf("first rotation generation missing: %v", err)
+	}
+	events, last, err := l.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 12 {
+		t.Fatalf("events after rotation = %d, want 12", len(events))
+	}
+	for i, e := range events {
+		if e.Seq != int64(i+1) {
+			t.Fatalf("cross-generation seq[%d] = %d", i, e.Seq)
+		}
+	}
+	if last != events[len(events)-1].EntryHash {
+		t.Fatal("cross-generation chain tail mismatch")
+	}
+	// A second rotation must not delete the previous generation.
+	for i := 0; i < 8; i++ {
+		if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(path + ".2"); err != nil {
+		t.Fatalf("second rotation generation missing: %v", err)
+	}
+	if _, err := os.Stat(path + ".1"); err != nil {
+		t.Fatalf("rotation deleted the previous generation: %v", err)
+	}
+	// Reopen (restart) must validate the whole cross-generation chain.
+	reopened, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, _, err = reopened.ReadAll()
+	if err != nil || len(events) != 20 {
+		t.Fatalf("restart read = %d, %v", len(events), err)
+	}
+	if err := reopened.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
+		t.Fatalf("append after restart: %v", err)
+	}
+}
+
+func TestAuditReadsHistoryAcrossFourMiBBoundary(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "probe-identity-audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old []byte
+	prev := zeroAuditHash
+	seq := int64(1)
+	for len(old) < MaxAuditBytes-2048 {
+		e := AuditEvent{
+			Schema: SchemaIdentityAudit, Seq: seq, EventID: "event",
+			OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK,
+			ProbeID: "probe-1", KeyID: "key-1", PrevHash: prev,
+		}
+		e.EntryHash = auditHash(e)
+		line, err := marshalCanonical(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old = append(old, line...)
+		old = append(old, '\n')
+		prev = e.EntryHash
+		seq++
+	}
+	if err := atomicWriteProtected(l.generationPath(1), old); err != nil {
+		t.Fatal(err)
+	}
+	var current []byte
+	for i := 0; i < 3; i++ {
+		e := AuditEvent{
+			Schema: SchemaIdentityAudit, Seq: seq, EventID: "event",
+			OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK,
+			ProbeID: "probe-1", KeyID: "key-1", PrevHash: prev,
+		}
+		e.EntryHash = auditHash(e)
+		line, err := marshalCanonical(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current = append(current, line...)
+		current = append(current, '\n')
+		prev = e.EntryHash
+		seq++
+	}
+	if err := atomicWriteProtected(path, current); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatalf("restart over a >4MiB history: %v", err)
+	}
+	events, _, err := reopened.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(events)) != seq-1 || events[len(events)-1].Seq != seq-1 {
+		t.Fatalf("history length = %d, want %d", len(events), seq-1)
+	}
+}
+
+func TestAuditNilFailsClosed(t *testing.T) {
+	var l *AuditLog
+	if err := l.Append(AuditEvent{Type: AuditAuthOK}); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("nil Append code = %q", CodeOf(err))
+	}
+	if err := l.Record(AuditAuthOK, "", "", "", "", testNow); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("nil Record code = %q", CodeOf(err))
+	}
+	if _, err := OpenAuditLog(""); CodeOf(err) != CodeConfig {
+		t.Fatalf("empty path code = %q", CodeOf(err))
+	}
+	if _, _, err := l.ReadAll(); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("nil ReadAll code = %q", CodeOf(err))
+	}
+}

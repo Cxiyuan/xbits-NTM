@@ -350,11 +350,12 @@ block below, so an endpoint can only be exempted by listing it here.
   configuration or client-certificate key bindings. The non-transport command
   parser/Ed25519 verifier, table/decision/TTL/override runtime, local audit
   ledger and evidence chain stay enabled.
-- **Transport decision**: the probe control plane will use platform unified TLS
-  plus Ed25519 per-request signatures. Key rotation must keep an overlap of at
-  least 30 days. The
-  identity PR still adds revoke/enroll, root-only 0600 credentials, audit for
-  auth/replay/rotate/revoke, and TLS pinning.
+- **Transport decision**: the probe control plane uses platform unified TLS plus
+  Ed25519 per-request signatures for one approved local key. The identity PR
+  adds single-use token enrollment, root-only 0600 credentials, audit for
+  enrollment/auth/replay/cleanup, and TLS pinning. Planned rotation, console
+  re-enroll and signed revocation are deferred to
+  s1-identity-rotation-deferred.
 - **Mitigation on this branch**: `suppression.enabled=true` starts only the
   non-transport control runtime. During this transition the only live control
   behavior is local capture-all override polling plus TTL expiry (with the local
@@ -363,11 +364,11 @@ block below, so an endpoint can only be exempted by listing it here.
   channel waits for the identity PR. `deploy/config.example.json`
   omits listen/cert_file/key_file/client_ca_file and key certificate bindings.
 - **Plan and criterion**: the identity PR must add the outbound control pull,
-  Ed25519 per-request signature verification and key enrollment/rotation/revoke
-  with >=30-day overlap, TLS pinning and the platform API dependency; its
-  acceptance includes replay/rotation/revoke negatives and a live control
-  reachability test. Until that PR lands, no inbound S1 control transport is
-  considered available.
+  Ed25519 per-request signature verification, single-use token enrollment, TLS
+  pinning and the platform API dependency; its acceptance includes replay and
+  unsigned-401/403 negatives and a live control reachability test. Rotation,
+  console re-enroll and signed revocation are not part of this minimal-set
+  acceptance and must not be marked passed.
 - **Non-blocking follow-ups**: the new ControlRuntime Stop is bounded by the
   existing expiry/override ticks and should get an explicit shutdown timeout;
   ProcessCommand/FailOpen remain deliberately unexposed until the identity PR
@@ -395,26 +396,22 @@ block below, so an endpoint can only be exempted by listing it here.
   plaintext or HMAC fallback and no SPKI/SNI/hostname substitution. Until #116
   (`poc/platform-trust`) merges, #117 carries the only local leaf-DER
   implementation; after #116 merges it imports `platformtrust.LeafSHA256` and
-  deletes the local function. Rotation keeps
-  the old key usable for a 30-day hard overlap measured from
-  rotation_started_at, or until a platform-signed ACK (echoing the new key_id,
-  plus a platform-accepted new-key request when the ACK is approval-only)
-  commits the new key, whichever comes first. Commit is a one-way door: the
-  platform no longer accepts the old key and there is no automatic fallback;
-  recovery is an operator re-approval of the old key on the platform. If the
-  window expires without commit, the pending new key is destroyed, the platform
-  upload must be abandoned/cancelled and the state returns to stable with the
-  old key still signing; a late approval cannot change the state machine.
-  Console re-enroll (new key pair/higher binding_epoch) is deferred to the
-  control API wiring item; this build only has keygen/token/enroll/status and
-  enroll reuses the existing key. Revocation only stops the control
-  plane; capture continues and the local identity audit stays intact. 401/403
-  are unsigned signals: they fail the current request and drive backoff, never
-  clear pending/approved state or imply revocation. Revocation is driven only
-  by a platform-signed object with two distinct approvers. The production
-  control-API entry for signed revocation and rotation is deferred to the
-  control API wiring item; this PR has library code and tests only, so the
-  separate acceptance record must not mark that production entry as passed.
+  deletes the local function. This version ships one approved binding and one
+  locally generated key. Planned rotation/overlap/commit, console re-enroll,
+  signed revocation and remote recovery are NOT implemented; their state
+  machine and tests are preserved on s1-identity-rotation-deferred. No local
+  CLI verb or unsigned response can change the binding: only a single-use
+  token plus platform-approved enrollment binds the key.
+  Residual risk accepted by the owner: no planned rotation plus the fixed
+  CA:TRUE/~99-year platform certificate profile (PT-01/PT-02) means the same
+  probe private key remains valid for the life of the binding. This version
+  cannot remotely revoke, rotate or recover a probe key; recovery is
+  platform-side removal of trust plus an on-site root keygen/token/enroll.
+  401/403 are unsigned signals: they fail the current request and drive
+  backoff, never clear pending/approved state, never change an accepted
+  binding, never drop a pending command and never imply revocation. The
+  deferred branch, when merged, is the only place signed revocation/rotation
+  may land; this minimal-set acceptance must not mark it passed.
 - **Path**: `/v1/probe-control/v1` is frozen for the client, mock, tests and
   documentation; no reverse-proxy rewrite is part of the contract.
 - **Firewall source limitation (E-3)**: the platform control API is an external
@@ -428,9 +425,10 @@ block below, so an endpoint can only be exempted by listing it here.
   complete enrollment or pull control objects. The probe does not silently
   degrade to plaintext, mTLS, HMAC or an inbound listener; capture and local
   audit keep running.
-- **Plan and criterion**: the platform API (enroll, approval, control, signed
-  revocation, restart-safe sequence high-water) is delivered separately. The S1
-  branch acceptance is `go test -race ./...` in `poc/probe-control`, including
-  AC-01..AC-24 and the R1..R18/N1..N16 matrices in
+- **Plan and criterion**: the platform API (enroll, approval, control,
+  restart-safe sequence high-water) is delivered separately. Signed revocation
+  and rotation are deferred to s1-identity-rotation-deferred. The S1 branch
+  acceptance is `go test -race ./...` in `poc/probe-control`, including the
+  minimal AC set and the R1..R18/N1..N16 matrices in
   `poc/probe-control/S1-CONTROL-TRANSPORT.txt`; a live platform reachability
   test is required before the control plane is advertised as available.

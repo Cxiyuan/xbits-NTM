@@ -793,9 +793,10 @@ capture-all override polling and TTL expiry (with the local audit ledger and
 optional connector audit mirror). The authenticated control transport waits for
 the identity PR. `deploy/config.example.json` has no
 listen/cert_file/key_file/client_ca_file and the key registry has no client
-certificate binding. The identity PR will add platform TLS plus Ed25519
-per-request signatures, key enrollment/rotation/revoke with an overlap of at
-least 30 days, and TLS pinning. Until then no inbound S1 control endpoint is advertised.
+certificate binding. The identity PR adds platform TLS, Ed25519 per-request
+signatures, single-use token enrollment and TLS pinning for one approved key.
+Planned rotation and signed revocation are deferred to
+s1-identity-rotation-deferred. Until then no inbound S1 control endpoint is advertised.
 
 Upgrade note for legacy capture-gateway config: before starting this build,
 delete the six removed suppression keys `suppression.listen`,
@@ -859,40 +860,38 @@ Operational rules:
     (`poc/platform-trust`) merges, #117 carries the only local leaf-DER
     implementation; after #116 merges it imports that package and deletes the
     local function.
-  - Rotation uses a new key and a higher binding_epoch. The old key stays valid
-    for a 30-day hard overlap measured from rotation_started_at, or until a
-    platform-signed ACK echoing the new key_id commits the new key, whichever
-    is earlier. An approval-only ACK also needs one platform-accepted new-key
-    request as switch evidence. Commit persists before old signing stops and
-    is a one-way door: the platform no longer accepts the old key and there is
-    no automatic fallback; recovery is an operator re-approval of the old key
-    on the platform. If the window expires without commit, the pending new key
-    is destroyed, the platform upload must be abandoned/cancelled and the state
-    returns to stable with the old key still signing; a late approval must not
-    change the state machine. Re-enroll only if the old key itself is unusable.
-    Console re-enroll (new key pair/higher binding_epoch) is NOT implemented in
-    this build; the CLI has only keygen/token/enroll/status and reuses the
-    existing key. It is delivered with the control API wiring item.
-  - Revocation is driven only by a platform-signed object with two distinct
-    approvers and a valid time window. It stops the control plane only; packet
-    capture and the local identity audit continue. 401/403 are unsigned signals:
-    they fail only the current request and must not be treated as revocation.
-    The signed revocation/rotation production control-API entry is deferred to
-    the control API wiring item; this build has library code and tests only,
-    and the acceptance record must not mark that production entry as passed.
+  - This version ships one approved binding and one locally generated key.
+    Planned rotation/overlap/commit, console re-enroll, signed revocation and
+    remote recovery are NOT implemented. Their state machine and tests live on
+    the backup branch s1-identity-rotation-deferred. No local CLI verb or
+    unsigned enrollment response can change the binding: the only local bind
+    path is a single-use token plus a platform-approved enrollment.
+  - Residual risk accepted by the owner: because rotation is not planned, the
+    same probe private key remains valid for the life of the binding. The
+    platform certificate is the fixed CA:TRUE/~99-year golden profile
+    (PT-01/PT-02), so the identity and pin are effectively permanent unless the
+    platform removes trust. This version cannot remotely revoke, rotate or
+    recover a probe key. Recovery is platform-side removal of the probe's trust
+    plus an on-site root keygen/token/enroll cycle.
+  - 401/403 are unsigned signals: they fail only the current request and drive
+    backoff/alerting. They must not clear pending/approved state, change an
+    accepted binding, drop a pending command or be treated as revocation.
+  - The fallback plaintext token is removed after approved enrollment. If that
+    delete fails, enrollment stays successful and `probe-enroll cleanup-token`
+    is the explicit retry entry.
   - The platform API must be reachable only from the firewall source or the
     platform internal/loopback address until ACLs are in place. Direct access
     from a non-firewall source is a known external limitation, not a probe
     fallback.
   - Audit event names are enrollment.token_issued, enrollment.token_consumed,
     probe.enrolled, probe.auth_ok, probe.auth_failed, probe.replay,
-    probe.rejected, probe.rotation_expired and the reserved key_rotated/key_revoked
-    events (the latter two are emitted only when the control API wiring lands).
-    The ledger never
-    stores the token, private key, signature bytes or request body.
+    probe.rejected, probe.enroll_cleanup_failed, probe.request_intent and
+    probe.request_outcome. Audit is mandatory at every entry point; a nil
+    ledger is rejected. The ledger never stores the token, private key,
+    signature bytes or request body.
 
 Troubleshooting: a corrupt key/binding/sequence file fails closed; restore the
 last known-good root-only files from backup rather than loosening permissions.
 A local audit mismatch must be investigated and the ledger preserved. The full
-contract, AC-01..AC-24 and R1..R18/N1..N16 matrices are in
+contract, the minimal AC set and the R1..R18/N1..N16 matrices are in
 poc/probe-control/S1-CONTROL-TRANSPORT.txt.

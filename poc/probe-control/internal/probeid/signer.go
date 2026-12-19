@@ -37,22 +37,6 @@ func NewSigner(key KeyPair, binding Binding, seq SeqStoreAPI, clock func() time.
 	return &Signer{key: key, binding: binding, seq: seq, clock: clock, activeKeyID: binding.KeyID}, nil
 }
 
-// NewSignerWithRotation asserts that key is the phase's active signing key.
-// During a rotation the previous key remains verifiable, but only the phase's
-// signing key may create new requests; a retiring or not-yet-committed key is
-// rejected here.
-func NewSignerWithRotation(key KeyPair, binding Binding, rotation RotationRecord, seq SeqStoreAPI, clock func() time.Time) (*Signer, error) {
-	signer, err := NewSigner(key, binding, seq, clock)
-	if err != nil {
-		return nil, err
-	}
-	if !rotation.CanSign(key.KeyID(), signer.clock().UTC()) {
-		return nil, failDetail(CodeKeyIDMismatch, "key_id", "not_active_key")
-	}
-	signer.activeKeyID = key.KeyID()
-	return signer, nil
-}
-
 // Sign reserves the next durable sequence and returns the signed headers. If
 // the reserve fails, no headers are returned and the request must not be sent.
 func (s *Signer) Sign(method, pathAndQuery string, body []byte) (RequestHeaders, error) {

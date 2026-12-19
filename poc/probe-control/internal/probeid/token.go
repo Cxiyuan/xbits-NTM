@@ -259,6 +259,13 @@ func DeliverEnrollmentToken(token string, sinks TokenSinks) (string, error) {
 	return sinks.FallbackPath, nil
 }
 
+// RetryDeliveredTokenCleanup is the explicit retry entry for a fallback
+// plaintext token whose post-enrollment delete failed. The path is the fixed
+// TokenFallback path; this never touches the hash-only token record.
+func RetryDeliveredTokenCleanup(path string) error {
+	return RemoveDeliveredToken(path)
+}
+
 // RemoveDeliveredToken deletes the fallback after successful enrollment. It
 // never deletes the hash-only record (that is marked used instead).
 func RemoveDeliveredToken(path string) error {

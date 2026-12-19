@@ -34,7 +34,7 @@ func (f fixture) request(t *testing.T, method, path string, ts time.Time, body [
 
 func TestVerifierAcceptsAndRejectsReplay(t *testing.T) {
 	f := newFixture(t)
-	v := testVerifier(f.binding, f.seq, testNow)
+	v := testVerifier(t, f.binding, f.seq, testNow)
 	v.Audit = f.audit
 	path := BaseControlPath + "/control"
 	req := f.request(t, http.MethodPost, path, testNow, []byte(`{"a":1}`))
@@ -94,7 +94,7 @@ func TestVerifierFixedOrderAndNegatives(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			v := testVerifier(f.binding, f.seq, testNow)
+			v := testVerifier(t, f.binding, f.seq, testNow)
 			req := f.request(t, http.MethodPost, path, testNow, []byte(`{}`))
 			tc.mut(t, f, &req, v)
 			if _, err := v.Verify(req); CodeOf(err) != tc.want {
@@ -106,7 +106,7 @@ func TestVerifierFixedOrderAndNegatives(t *testing.T) {
 
 func TestVerifierOrderStopsAtFirstFailure(t *testing.T) {
 	f := newFixture(t)
-	v := testVerifier(f.binding, f.seq, testNow)
+	v := testVerifier(t, f.binding, f.seq, testNow)
 	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow.Add(-time.Hour), []byte(`{}`))
 	req.TLS = false
 	v.State = CredentialRevoked
@@ -127,7 +127,7 @@ func TestVerifierOrderStopsAtFirstFailure(t *testing.T) {
 
 func TestVerifierBadSignatureDoesNotAdvanceSeq(t *testing.T) {
 	f := newFixture(t)
-	v := testVerifier(f.binding, f.seq, testNow)
+	v := testVerifier(t, f.binding, f.seq, testNow)
 	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{}`))
 	req.Body = []byte(`{"tampered":true}`)
 	if _, err := v.Verify(req); CodeOf(err) != CodeSignatureInvalid {
@@ -141,7 +141,7 @@ func TestVerifierBadSignatureDoesNotAdvanceSeq(t *testing.T) {
 
 func TestVerifierRateLimit(t *testing.T) {
 	f := newFixture(t)
-	v := testVerifier(f.binding, f.seq, testNow)
+	v := testVerifier(t, f.binding, f.seq, testNow)
 	v.Limiter = NewRateLimiter(1, time.Minute)
 	if _, err := v.Verify(f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{}`))); err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ type parseBody struct {
 
 func TestVerifierStrictParseIsLast(t *testing.T) {
 	f := newFixture(t)
-	v := testVerifier(f.binding, f.seq, testNow)
+	v := testVerifier(t, f.binding, f.seq, testNow)
 	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`not-json`))
 	var dst parseBody
 	if _, err := v.VerifyAndParse(req, &dst); CodeOf(err) != CodeStrictParse {
@@ -177,7 +177,7 @@ func TestVerifierStrictParseIsLast(t *testing.T) {
 
 func TestVerifierAuditRecordsAuthAndReplay(t *testing.T) {
 	f := newFixture(t)
-	v := testVerifier(f.binding, f.seq, testNow)
+	v := testVerifier(t, f.binding, f.seq, testNow)
 	v.Audit = f.audit
 	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{}`))
 	if _, err := v.Verify(req); err != nil {
@@ -242,7 +242,7 @@ func TestBusyUnknownAndConflictCodesAreDistinct(t *testing.T) {
 
 func TestSeqIdempotentRetryAndConflict(t *testing.T) {
 	f := newFixture(t)
-	v := testVerifier(f.binding, f.seq, testNow)
+	v := testVerifier(t, f.binding, f.seq, testNow)
 	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":1}`))
 	first, err := v.Verify(req)
 	if err != nil || first.Idempotent {
@@ -277,9 +277,43 @@ func TestSeqIdempotentRetryAndConflict(t *testing.T) {
 	}
 }
 
+func TestVerifierRequiresAudit(t *testing.T) {
+	f := newFixture(t)
+	v := testVerifier(t, f.binding, f.seq, testNow)
+	v.Audit = nil
+	req := f.request(t, http.MethodGet, BaseControlPath+"/control", testNow, nil)
+	if _, err := v.Verify(req); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("nil audit code = %q", CodeOf(err))
+	}
+}
+
+func TestVerifierAuthorizesBeforeExecution(t *testing.T) {
+	f := newFixture(t)
+	v := testVerifier(t, f.binding, f.seq, testNow)
+	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":1}`))
+	first, err := v.Begin(req)
+	if err != nil || first.Reservation == nil {
+		t.Fatalf("Begin = %+v, %v", first, err)
+	}
+	events, _, err := v.Audit.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Type != AuditAuthOK || events[0].Reason != "authorized" {
+		t.Fatalf("authorization audit before execution = %+v", events)
+	}
+	if _, err := v.Complete(first, http.StatusOK, []byte(`{"ok":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err = v.Audit.ReadAll()
+	if err != nil || len(events) != 1 {
+		t.Fatalf("post-commit audit events = %d, %v", len(events), err)
+	}
+}
+
 func TestVerifierFailsClosedWhenAuditBroken(t *testing.T) {
 	f := newFixture(t)
-	v := testVerifier(f.binding, f.seq, testNow)
+	v := testVerifier(t, f.binding, f.seq, testNow)
 	v.Audit = f.audit
 	if err := f.audit.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: f.binding.ProbeID, KeyID: f.binding.KeyID}); err != nil {
 		t.Fatal(err)
@@ -302,7 +336,7 @@ func TestVerifierFailsClosedWhenAuditBroken(t *testing.T) {
 
 func TestVerifierBeginSerializesAndExecutesOnce(t *testing.T) {
 	f := newFixture(t)
-	v := testVerifier(f.binding, f.seq, testNow)
+	v := testVerifier(t, f.binding, f.seq, testNow)
 	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":1}`))
 	first, err := v.Begin(req)
 	if err != nil || first.Reservation == nil {
@@ -353,7 +387,7 @@ func TestSeqReservedPendingAndReceiptEviction(t *testing.T) {
 
 func TestVerifierIdempotentRetryReturnsExactReceipt(t *testing.T) {
 	f := newFixture(t)
-	v := testVerifier(f.binding, f.seq, testNow)
+	v := testVerifier(t, f.binding, f.seq, testNow)
 	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":1}`))
 	want := ControlReceipt(http.StatusCreated, []byte(`{"ok":true}`))
 	first, err := v.VerifyWithReceipt(req, http.StatusCreated, []byte(`{"ok":true}`))

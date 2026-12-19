@@ -27,13 +27,15 @@ func TestControlTransportContractDocument(t *testing.T) {
 		"Ed25519 command signatures remain",
 		"enrollment token",
 		"900 seconds",
-		"30 days",
 		"401 and 403 are unsigned signals",
 		"AC-24",
 		"R18",
 		"N15",
 		"firewall source",
-		"probe.rotation_expired",
+		"minimal one-key identity set",
+		"s1-identity-rotation-deferred",
+		"AC-13/AC-14/AC-15",
+		"no remote revoke/rotate/recover",
 	} {
 		if !strings.Contains(text, required) {
 			t.Fatalf("contract chapter is missing %q", required)

@@ -6,6 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,10 +33,6 @@ const (
 	AuditAuthFailed          = "probe.auth_failed"
 	AuditReplay              = "probe.replay"
 	AuditRejected            = "probe.rejected"
-	AuditKeyRotated          = "probe.key_rotated"
-	AuditKeyRevoked          = "probe.key_revoked"
-	AuditRotationExpired     = "probe.rotation_expired"
-	AuditRotationRejected    = "probe.rotation_rejected"
 	AuditEnrollCleanupFailed = "probe.enroll_cleanup_failed"
 	AuditRequestIntent       = "probe.request_intent"
 	AuditRequestOutcome      = "probe.request_outcome"
@@ -42,7 +41,7 @@ const (
 var auditEventTypes = map[string]struct{}{
 	AuditTokenIssued: {}, AuditTokenConsumed: {}, AuditEnrolled: {},
 	AuditAuthOK: {}, AuditAuthFailed: {}, AuditReplay: {}, AuditRejected: {},
-	AuditKeyRotated: {}, AuditKeyRevoked: {}, AuditRotationExpired: {}, AuditRotationRejected: {}, AuditEnrollCleanupFailed: {}, AuditRequestIntent: {}, AuditRequestOutcome: {},
+	AuditEnrollCleanupFailed: {}, AuditRequestIntent: {}, AuditRequestOutcome: {},
 }
 
 // AuditEvent is one local identity audit record. It contains no token,
@@ -65,8 +64,16 @@ type AuditEvent struct {
 // root-only path. It is independent of the frozen control audit batch so the
 // identity PR does not change frozen contract bytes.
 type AuditLog struct {
-	path string
-	lock string
+	path  string
+	lock  string
+	limit int64
+}
+
+func (l *AuditLog) sizeLimit() int64 {
+	if l == nil || l.limit <= 0 {
+		return MaxAuditBytes
+	}
+	return l.limit
 }
 
 // OpenAuditLog validates or creates the local audit ledger.
@@ -77,7 +84,7 @@ func OpenAuditLog(path string) (*AuditLog, error) {
 	if err := ensureProtectedDir(dirOf(path)); err != nil {
 		return nil, err
 	}
-	l := &AuditLog{path: path, lock: path + ".lock"}
+	l := &AuditLog{path: path, lock: path + ".lock", limit: MaxAuditBytes}
 	if _, _, err := l.ReadAll(); err != nil {
 		return nil, err
 	}
@@ -95,6 +102,9 @@ func auditHash(e AuditEvent) string {
 // Append validates and durably appends one event. Any failure is returned and
 // the caller must treat the action as not durably audited.
 func (l *AuditLog) Append(event AuditEvent) error {
+	if l == nil {
+		return fail(CodeAuditFailed, "audit.nil")
+	}
 	if _, ok := auditEventTypes[event.Type]; !ok {
 		return fail(CodeAuditFailed, "audit.type")
 	}
@@ -103,7 +113,7 @@ func (l *AuditLog) Append(event AuditEvent) error {
 		return err
 	}
 	defer lock.release()
-	if info, statErr := os.Stat(l.path); statErr == nil && info.Size() > MaxAuditBytes {
+	if info, statErr := os.Stat(l.path); statErr == nil && info.Size() > l.sizeLimit() {
 		if err := l.rotateLocked(); err != nil {
 			return err
 		}
@@ -161,26 +171,11 @@ func (l *AuditLog) Append(event AuditEvent) error {
 	return nil
 }
 
-// AppendOnce is idempotent by EventID. It is used for pending rotation events
-// so a ledger recovery cannot duplicate the alert.
-func (l *AuditLog) AppendOnce(event AuditEvent) error {
-	if event.EventID == "" {
-		return l.Append(event)
-	}
-	events, _, err := l.ReadAll()
-	if err != nil {
-		return err
-	}
-	for _, existing := range events {
-		if existing.EventID == event.EventID {
-			return nil
-		}
-	}
-	return l.Append(event)
-}
-
 // ReadAll validates the entire chain and returns all events.
 func (l *AuditLog) ReadAll() ([]AuditEvent, string, error) {
+	if l == nil {
+		return nil, "", fail(CodeAuditFailed, "audit.nil")
+	}
 	lock, err := acquireLock(l.lock)
 	if err != nil {
 		return nil, "", err
@@ -189,54 +184,171 @@ func (l *AuditLog) ReadAll() ([]AuditEvent, string, error) {
 	return l.readAllLocked()
 }
 
-func (l *AuditLog) rotateLocked() error {
-	rotated := l.path + ".1"
-	_ = os.Remove(rotated)
-	if err := os.Rename(l.path, rotated); err != nil {
-		return failWrap(CodeAuditFailed, "audit.rotate", err)
+func (l *AuditLog) generationPath(n int) string {
+	return l.path + "." + strconv.Itoa(n)
+}
+
+func (l *AuditLog) generationsLocked() (map[int]string, error) {
+	dir := filepath.Dir(l.path)
+	base := filepath.Base(l.path)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[int]string{}, nil
 	}
-	if err := syncDirPath(dirOf(l.path)); err != nil {
+	if err != nil {
+		return nil, failWrap(CodeAuditFailed, "audit.list", err)
+	}
+	gens := make(map[int]string)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, base+".") {
+			continue
+		}
+		suffix := strings.TrimPrefix(name, base+".")
+		n, err := strconv.Atoi(suffix)
+		if err != nil || n < 1 {
+			continue
+		}
+		gens[n] = filepath.Join(dir, name)
+	}
+	return gens, nil
+}
+
+func (l *AuditLog) ledgerPathsLocked() ([]string, error) {
+	gens, err := l.generationsLocked()
+	if err != nil {
+		return nil, err
+	}
+	nums := make([]int, 0, len(gens))
+	for n := range gens {
+		nums = append(nums, n)
+	}
+	// Oldest generation has the largest suffix; append the live file last.
+	sort.Sort(sort.Reverse(sort.IntSlice(nums)))
+	paths := make([]string, 0, len(nums)+1)
+	for _, n := range nums {
+		paths = append(paths, gens[n])
+	}
+	if _, err := os.Lstat(l.path); err == nil {
+		paths = append(paths, l.path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, failWrap(CodeAuditFailed, "audit.stat", err)
+	}
+	return paths, nil
+}
+
+// rotateLocked starts a new ledger generation without deleting any older one.
+// The new active file is written and fsynced first, then the old active file is
+// shifted to .1 and the new file is atomically renamed into place. A crash
+// leaves either the old or the new file readable; readAllLocked also accepts a
+// missing live file and reads the rotated generations.
+func (l *AuditLog) rotateLocked() error {
+	gens, err := l.generationsLocked()
+	if err != nil {
+		return err
+	}
+	max := 0
+	for n := range gens {
+		if n > max {
+			max = n
+		}
+	}
+	for n := max; n >= 1; n-- {
+		from, ok := gens[n]
+		if !ok {
+			continue
+		}
+		to := l.generationPath(n + 1)
+		if _, err := os.Lstat(to); err == nil {
+			return failDetail(CodeAuditFailed, "audit.rotate", "target_exists")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return failWrap(CodeAuditFailed, "audit.rotate.stat", err)
+		}
+		if err := os.Rename(from, to); err != nil {
+			return failWrap(CodeAuditFailed, "audit.rotate.shift", err)
+		}
+	}
+	suffix, err := randomSuffix()
+	if err != nil {
+		return err
+	}
+	tmp := l.path + ".rotate-tmp-" + suffix
+	fd, err := syscall.Open(tmp, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, uint32(protectedFileMode))
+	if err != nil {
+		return failWrap(CodeAuditFailed, "audit.rotate.tmp", err)
+	}
+	f := os.NewFile(uintptr(fd), tmp)
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return failWrap(CodeAuditFailed, "audit.rotate.fsync", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return failWrap(CodeAuditFailed, "audit.rotate.close", err)
+	}
+	if _, err := os.Lstat(l.path); err == nil {
+		if err := os.Rename(l.path, l.generationPath(1)); err != nil {
+			_ = os.Remove(tmp)
+			return failWrap(CodeAuditFailed, "audit.rotate.active", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(tmp)
+		return failWrap(CodeAuditFailed, "audit.rotate.stat", err)
+	}
+	if err := os.Rename(tmp, l.path); err != nil {
+		return failWrap(CodeAuditFailed, "audit.rotate.switch", err)
+	}
+	if err := syncDirPath(filepath.Dir(l.path)); err != nil {
 		return failWrap(CodeAuditFailed, "audit.rotate.fsync", err)
 	}
 	return nil
 }
 
 func (l *AuditLog) readAllLocked() ([]AuditEvent, string, error) {
-	raw, err := readFileNoFollow(l.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, zeroAuditHash, nil
-	}
+	paths, err := l.ledgerPathsLocked()
 	if err != nil {
-		return nil, "", failWrap(CodeAuditFailed, "audit.read", err)
+		return nil, "", err
 	}
-	if len(raw) > MaxAuditBytes {
-		return nil, "", failDetail(CodeAuditFailed, "audit", "ledger_too_large")
-	}
-	if len(raw) == 0 {
-		return nil, zeroAuditHash, nil
-	}
-	if raw[len(raw)-1] != '\n' {
-		return nil, "", failDetail(CodeAuditFailed, "audit", "truncated")
-	}
-	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-	events := make([]AuditEvent, 0, len(lines))
+	events := make([]AuditEvent, 0, 256)
 	prev := zeroAuditHash
-	for i, line := range lines {
-		var e AuditEvent
-		if err := decodeStrictJSON([]byte(line), 16*1024, &e); err != nil {
-			return nil, "", failWrap(CodeAuditFailed, "audit.parse", err)
+	expectedSeq := int64(1)
+	for _, path := range paths {
+		raw, err := readFileNoFollow(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
 		}
-		if e.Schema != SchemaIdentityAudit || e.Seq != int64(i+1) || e.PrevHash != prev {
-			return nil, "", failDetail(CodeAuditFailed, "audit.chain", "sequence_or_prev_hash")
+		if err != nil {
+			return nil, "", failWrap(CodeAuditFailed, "audit.read", err)
 		}
-		if _, ok := auditEventTypes[e.Type]; !ok {
-			return nil, "", failDetail(CodeAuditFailed, "audit.type", "unknown")
+		if int64(len(raw)) > MaxAuditBytes {
+			return nil, "", failDetail(CodeAuditFailed, "audit", "ledger_too_large")
 		}
-		if auditHash(e) != e.EntryHash {
-			return nil, "", failDetail(CodeAuditFailed, "audit.chain", "entry_hash")
+		if len(raw) == 0 {
+			continue
 		}
-		prev = e.EntryHash
-		events = append(events, e)
+		if raw[len(raw)-1] != '\n' {
+			return nil, "", failDetail(CodeAuditFailed, "audit", "truncated")
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		for _, line := range lines {
+			var e AuditEvent
+			if err := decodeStrictJSON([]byte(line), 16*1024, &e); err != nil {
+				return nil, "", failWrap(CodeAuditFailed, "audit.parse", err)
+			}
+			if e.Schema != SchemaIdentityAudit || e.Seq != expectedSeq || e.PrevHash != prev {
+				return nil, "", failDetail(CodeAuditFailed, "audit.chain", "sequence_or_prev_hash")
+			}
+			if _, ok := auditEventTypes[e.Type]; !ok {
+				return nil, "", failDetail(CodeAuditFailed, "audit.type", "unknown")
+			}
+			if auditHash(e) != e.EntryHash {
+				return nil, "", failDetail(CodeAuditFailed, "audit.chain", "entry_hash")
+			}
+			prev = e.EntryHash
+			expectedSeq++
+			events = append(events, e)
+		}
 	}
 	return events, prev, nil
 }

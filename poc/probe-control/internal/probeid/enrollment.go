@@ -206,6 +206,9 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, request EnrollmentRequest
 // a signed control object may do that. An approved binding is therefore never
 // downgraded by a pending/rejected response and last-valid is preserved.
 func (c *EnrollmentClient) EnrollAndBind(ctx context.Context, request EnrollmentRequest, current Binding, bindingPath, tokenPath, fallbackTokenPath string, audit *AuditLog) (Binding, error) {
+	if audit == nil {
+		return Binding{}, fail(CodeAuditFailed, "audit.nil")
+	}
 	if err := request.Validate(current); err != nil {
 		return Binding{}, err
 	}

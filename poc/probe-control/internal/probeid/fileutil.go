@@ -1,6 +1,7 @@
 package probeid
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -236,6 +237,15 @@ func atomicWriteProtected(path string, data []byte) error {
 	syncErr := fsyncDirFile(df)
 	closeErr := df.Close()
 	if syncErr != nil {
+		// The rename already happened. Read the final bytes back before
+		// deciding committed-with-warning versus a hard failure.
+		got, readErr := readFileNoFollow(path)
+		if readErr != nil || !bytes.Equal(got, data) {
+			if readErr != nil {
+				return failWrap(CodeConfig, "dir.fsync.readback", readErr)
+			}
+			return fail(CodeConfig, "dir.fsync.readback_mismatch")
+		}
 		return &DirSyncError{Err: syncErr}
 	}
 	if closeErr != nil {

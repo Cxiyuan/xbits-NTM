@@ -38,27 +38,24 @@ type Request struct {
 //	rate limit -> endpoint authorization -> strict parse
 //
 // The sequence high-water is advanced only after the signature and endpoint
-// checks pass, so an unauthenticated request cannot consume a sequence.
+// checks pass, so an unauthenticated request cannot consume a sequence. Audit
+// is mandatory: a verifier without a ledger fails closed before any check.
 type Verifier struct {
-	ProbeID      string
-	KeyID        string
-	PublicKey    ed25519.PublicKey
-	State        CredentialState
-	BindingEpoch int64
-	Now          func() time.Time
-	Skew         time.Duration
-	MaxBody      int64
-	HighWater    SeqHighWater
-	// Rotation, when set, makes the verifier accept new signed requests only
-	// from the phase's active signing key. A retiring key can still be checked
-	// by RotationRecord.CanVerify elsewhere in the overlap window.
-	Rotation        *RotationRecord
+	ProbeID         string
+	KeyID           string
+	PublicKey       ed25519.PublicKey
+	State           CredentialState
+	BindingEpoch    int64
+	Now             func() time.Time
+	Skew            time.Duration
+	MaxBody         int64
+	HighWater       SeqHighWater
 	Limiter         *RateLimiter
+	Audit           *AuditLog
 	EndpointAllowed func(path string) bool
 	// AllowedSources restricts the direct transport source (E-3). It is the
 	// loopback/internal firewall source policy until platform ACLs land.
 	AllowedSources []netip.Prefix
-	Audit          *AuditLog
 }
 
 // VerifiedRequest is the authenticated request material.
@@ -126,6 +123,9 @@ type verifiedCheck struct {
 }
 
 func (v *Verifier) check(req Request) (verifiedCheck, error) {
+	if v.Audit == nil {
+		return verifiedCheck{}, fail(CodeAuditFailed, "audit.nil")
+	}
 	now := v.clock()
 	// 1. TLS
 	if !req.TLS {
@@ -183,18 +183,6 @@ func (v *Verifier) check(req Request) (verifiedCheck, error) {
 	}
 	if !VerifyCanonicalSignature(v.PublicKey, canonical, headers.Signature) {
 		return verifiedCheck{}, v.rejectErr(CodeSignatureInvalid, req, "signature")
-	}
-	// 6b. New requests are accepted only from the active signing key. A
-	// retiring key is limited to verification of a sequence already reserved
-	// before it retired; it can never claim a new sequence.
-	if v.Rotation != nil && !v.Rotation.CanSign(headers.KeyID, now) {
-		if !v.Rotation.CanVerify(headers.KeyID, now) {
-			return verifiedCheck{}, v.rejectErr(CodeKeyIDMismatch, req, "not_active_key")
-		}
-		high, highErr := v.HighWater.Current()
-		if highErr != nil || seq > high {
-			return verifiedCheck{}, v.rejectErr(CodeKeyIDMismatch, req, "not_active_key")
-		}
 	}
 	// 7. rate limit only after authentication.
 	if v.Limiter != nil && !v.Limiter.Allow(v.KeyID, now) {
@@ -260,6 +248,14 @@ func (v *Verifier) Begin(req Request) (VerifiedRequest, error) {
 			}
 			return verified, nil
 		}
+		if v.Audit != nil {
+			if auditErr := v.Audit.Record(AuditAuthOK, v.ProbeID, v.KeyID, "authorized", req.RemoteIP, v.clock()); auditErr != nil {
+				if abandoner, ok := v.HighWater.(SeqAbandoner); ok {
+					_ = abandoner.Abandon(res, v.clock())
+				}
+				return VerifiedRequest{}, auditErr
+			}
+		}
 		verified.Reservation = &res
 		return verified, nil
 	}
@@ -293,11 +289,6 @@ func (v *Verifier) Complete(verified VerifiedRequest, status int, responseBody [
 	verified.Receipt = result.Receipt
 	verified.Reservation = nil
 	verified.legacyPending = false
-	if v.Audit != nil {
-		if auditErr := v.Audit.Record(AuditAuthOK, v.ProbeID, v.KeyID, "control", verified.RemoteIP, v.clock()); auditErr != nil {
-			return VerifiedRequest{}, auditErr
-		}
-	}
 	return verified, nil
 }
 

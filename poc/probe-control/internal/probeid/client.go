@@ -36,15 +36,16 @@ type ClientConfig struct {
 // Client sends signed GET/POST requests to the fixed control prefix. It never
 // opens a listener and never falls back to HTTP or a shared secret.
 type Client struct {
-	baseURL *url.URL
-	http    *http.Client
-	key     KeyPair
-	seq     SeqStoreAPI
-	audit   *AuditLog
-	maxBody int64
-	clock   func() time.Time
-	mu      sync.Mutex
-	binding Binding
+	baseURL      *url.URL
+	http         *http.Client
+	key          KeyPair
+	seq          SeqStoreAPI
+	audit        *AuditLog
+	maxBody      int64
+	clock        func() time.Time
+	mu           sync.Mutex
+	binding      Binding
+	auditWarning error
 }
 
 // NewClient validates the configuration and builds the pinned HTTPS client.
@@ -58,6 +59,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}
 	if cfg.Seq == nil {
 		return nil, fail(CodeConfig, "seq")
+	}
+	if cfg.Audit == nil {
+		return nil, fail(CodeAuditFailed, "audit.nil")
 	}
 	if !cfg.Binding.Approved() {
 		return nil, fail(CodeCredentialPending, "binding")
@@ -104,30 +108,31 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}, nil
 }
 
+// AuditWarning returns the last outcome-audit failure that was degraded to a
+// warning after the platform result was already known.
+func (c *Client) AuditWarning() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.auditWarning
+}
+
+func (c *Client) noteAuditWarning(err error) {
+	if err == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.auditWarning == nil {
+		c.auditWarning = err
+	}
+}
+
 // Binding returns a copy of the current, last-known binding. A failed
 // unsigned 401/403 never changes it.
 func (c *Client) Binding() Binding {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.binding
-}
-
-// InstallBinding replaces the binding only after a signed rotation/approval
-// path has succeeded. It is never called from a 401/403 handler.
-func (c *Client) InstallBinding(b Binding) error {
-	if !b.Approved() {
-		return fail(CodeCredentialPending, "binding")
-	}
-	if c.key.KeyID() != b.KeyID {
-		return fail(CodeKeyIDMismatch, "key_id")
-	}
-	if err := b.Validate(); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	c.binding = b
-	c.mu.Unlock()
-	return nil
 }
 
 // HTTPError is a non-2xx response. For 401/403 it is an unsigned signal: it
@@ -230,23 +235,29 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if auditErr := c.record(AuditRequestOutcome, binding, "transport_error seq="+headers.RequestSeq+" body="+digest); auditErr != nil {
-			return nil, &ResultUnknownError{KeyID: binding.KeyID, Seq: seq, Digest: digest}
-		}
-		return nil, failWrap(CodePlatformError, "transport", err)
+		// Once the request may have left the process, the outcome is unknowable.
+		c.recordOutcome(binding, "transport_error seq="+headers.RequestSeq+" body="+digest)
+		return nil, &ResultUnknownError{KeyID: binding.KeyID, Seq: seq, Digest: digest}
 	}
 	defer resp.Body.Close()
+	okStatus := resp.StatusCode >= 200 && resp.StatusCode < 300
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, c.maxBody+1))
 	if readErr != nil {
+		c.recordOutcome(binding, "read_error seq="+headers.RequestSeq+" body="+digest)
+		if okStatus {
+			return nil, &ResultUnknownError{KeyID: binding.KeyID, Seq: seq, Digest: digest}
+		}
 		return nil, failWrap(CodePlatformError, "read", readErr)
 	}
 	if int64(len(data)) > c.maxBody {
-		return nil, fail(CodeBodyTooLarge, "response")
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if err := c.record(AuditRequestOutcome, binding, "status="+strconv.Itoa(resp.StatusCode)+" seq="+headers.RequestSeq+" body="+digest); err != nil {
+		c.recordOutcome(binding, "response_too_large seq="+headers.RequestSeq+" body="+digest)
+		if okStatus {
 			return nil, &ResultUnknownError{KeyID: binding.KeyID, Seq: seq, Digest: digest}
 		}
+		return nil, fail(CodeBodyTooLarge, "response")
+	}
+	if okStatus {
+		c.recordOutcome(binding, "status="+strconv.Itoa(resp.StatusCode)+" seq="+headers.RequestSeq+" body="+digest)
 		return data, nil
 	}
 	httpErr := &HTTPError{Status: resp.StatusCode, Body: string(data)}
@@ -270,6 +281,11 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, 
 	case http.StatusRequestEntityTooLarge:
 		httpErr.Code = CodeBodyTooLarge
 		httpErr.Detail = "http_413"
+	case http.StatusServiceUnavailable:
+		// Busy and receipt-eviction unknown share 503 and are both terminal
+		// for the client: never retry automatically.
+		httpErr.Code = CodeResultUnknown
+		httpErr.Detail = "http_503_outcome_unknown"
 	case http.StatusConflict:
 		httpErr.Code = CodeSeqConflict
 		httpErr.Detail = "http_409_seq_conflict"
@@ -283,9 +299,7 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, 
 		httpErr.Code = CodePlatformError
 		httpErr.Detail = "http_status"
 	}
-	if err := c.record(AuditRequestOutcome, binding, "status="+strconv.Itoa(resp.StatusCode)+" seq="+headers.RequestSeq+" body="+digest+" detail="+httpErr.Detail); err != nil {
-		return nil, &ResultUnknownError{KeyID: binding.KeyID, Seq: seq, Digest: digest}
-	}
+	c.recordOutcome(binding, "status="+strconv.Itoa(resp.StatusCode)+" seq="+headers.RequestSeq+" body="+digest+" detail="+httpErr.Detail)
 	return nil, httpErr
 }
 
@@ -299,6 +313,16 @@ func (c *Client) DoJSON(ctx context.Context, method, endpoint, rawQuery string, 
 		return fail(CodeStrictParse, "body")
 	}
 	return decodeStrictJSON(data, int(c.maxBody), dst)
+}
+
+// recordOutcome is post-commit bookkeeping: the platform result is already
+// known, so a ledger failure is degraded to a warning and one backfill retry.
+func (c *Client) recordOutcome(binding Binding, reason string) {
+	if err := c.record(AuditRequestOutcome, binding, reason); err != nil {
+		if retryErr := c.record(AuditRequestOutcome, binding, reason); retryErr != nil {
+			c.noteAuditWarning(retryErr)
+		}
+	}
 }
 
 func (c *Client) record(eventType string, binding Binding, reason string) error {

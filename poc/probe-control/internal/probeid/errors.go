@@ -1,7 +1,7 @@
 // Package probeid implements the S1 probe control identity: a locally
 // generated Ed25519 key, enrollment-token binding, per-request signatures,
-// durable request-sequence high-water, TLS pinning, key rotation and
-// revocation.
+// durable request-sequence high-water, TLS pinning, single-use enrollment
+// and local audit. Rotation and revocation are deferred to the backup branch.
 //
 // The package is deliberately independent of HTTP transports above net/http:
 // it builds and verifies the frozen request shape, but it never opens an
@@ -55,8 +55,6 @@ const (
 	CodeBindingEpoch       Code = "probe_binding_epoch_mismatch"
 	CodeEnrollPending      Code = "probe_enrollment_pending"
 	CodeEnrollRejected     Code = "probe_enrollment_rejected"
-	CodeRotationInvalid    Code = "probe_rotation_invalid"
-	CodeRevocationInvalid  Code = "probe_revocation_invalid"
 	CodeDowngradeForbidden Code = "probe_downgrade_forbidden"
 	CodeAuditFailed        Code = "probe_audit_failed"
 	CodeStateCorrupt       Code = "probe_state_corrupt"
