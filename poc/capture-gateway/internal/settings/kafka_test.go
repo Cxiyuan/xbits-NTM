@@ -154,7 +154,10 @@ func startKafkaTestServer(t *testing.T, respond func(net.Conn, int32) error) kaf
 func waitKafkaServer(t *testing.T, server kafkaTestServer) {
 	t.Helper()
 	select {
-	case <-server.result:
+	case err := <-server.result:
+		if err != nil {
+			t.Fatalf("fake Kafka server: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for fake Kafka server")
 	}
@@ -429,7 +432,8 @@ func TestKafkaConnectivityTesterSANCertificateMismatch(t *testing.T) {
 	tester := newKafkaTestTester(t, time.Second, "10.0.0.5")
 	results := tester.Test(context.Background(), []string{server.address})
 	select {
-	case <-server.result:
+	case err := <-server.result:
+		_ = err
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for fake Kafka server")
 	}
