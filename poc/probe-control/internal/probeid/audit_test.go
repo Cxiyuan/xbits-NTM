@@ -384,6 +384,28 @@ func TestAuditAppendPreRotatesAtProductionLimit(t *testing.T) {
 	}
 }
 
+func TestAuditAppendUsesInMemoryTail(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "probe-identity-audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.limit = 2048
+	for i := 0; i < 12; i++ {
+		if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := l.readAllCalls
+	if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if l.readAllCalls != calls {
+		t.Fatalf("Append re-read the ledger: calls %d -> %d", calls, l.readAllCalls)
+	}
+}
+
 func TestAuditOpenRotatesAlreadyOverLimitLedger(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "probe-identity-audit.jsonl")

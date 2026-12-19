@@ -69,13 +69,14 @@ type AuditEvent struct {
 // root-only path. It is independent of the frozen control audit batch so the
 // identity PR does not change frozen contract bytes.
 type AuditLog struct {
-	path        string
-	lock        string
-	limit       int64
-	initialized bool
-	nextSeq     int64
-	lastHash    string
-	activeSize  int64
+	path         string
+	lock         string
+	limit        int64
+	initialized  bool
+	nextSeq      int64
+	lastHash     string
+	activeSize   int64
+	readAllCalls int
 }
 
 func (l *AuditLog) sizeLimit() int64 {
@@ -391,6 +392,7 @@ func (l *AuditLog) rotateLocked() error {
 }
 
 func (l *AuditLog) readAllLocked() ([]AuditEvent, string, error) {
+	l.readAllCalls++
 	paths, err := l.ledgerPathsLocked()
 	if err != nil {
 		return nil, "", err
