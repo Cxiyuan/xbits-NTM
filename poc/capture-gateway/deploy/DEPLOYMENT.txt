@@ -892,7 +892,7 @@ omits them.
       only capture-gateway lists it in SupplementaryGroups.
    2. Start capture-gateway. Verify one backfill:
         journalctl -u capture-gateway | grep platform_trust_backfill
-        journalctl -u capture-gateway | grep platform_trust_ip_changed
+        journalctl -u capture-gateway | grep platform_trust_ip_saved
         cat /var/lib/xbits-ntm/platform-trust-settings/platform-ip
       The saved settings.platform_ip must equal the existing trust IP, the audit
       must name source=trust, and a restart must NOT repeat the backfill

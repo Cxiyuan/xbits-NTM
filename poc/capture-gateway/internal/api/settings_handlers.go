@@ -143,6 +143,19 @@ func splitPlatformIPBody(body []byte) ([]byte, *string, error) {
 	return rest, &value, nil
 }
 
+func (s *Server) savePlatformIP(writer http.ResponseWriter, request *http.Request, identity settingsIdentity, platformIP string) bool {
+	trust := s.platformTrustRuntime()
+	if trust == nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusServiceUnavailable, "platform_trust_unavailable", "platform trust service is unavailable")
+		return false
+	}
+	if saveErr := trust.SaveSettingsIP(request.Context(), identity.principal.ID, platformIP); saveErr != nil {
+		writePlatformTrustError(writer, request, saveErr)
+		return false
+	}
+	return true
+}
+
 func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.Request) {
 	service, authenticator := s.settingsRuntime()
 	identity, ok := s.authorizeSettingsWrite(writer, request, authenticator)
@@ -183,18 +196,12 @@ func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.R
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "platform settings body is invalid")
 		return
 	}
-	if savedIP != nil {
-		trust := s.platformTrustRuntime()
-		if trust == nil {
-			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusServiceUnavailable, "platform_trust_unavailable", "platform trust service is unavailable")
-			return
-		}
-		if saveErr := trust.SaveSettingsIP(request.Context(), identity.principal.ID, *savedIP); saveErr != nil {
-			writePlatformTrustError(writer, request, saveErr)
-			return
-		}
-	}
 	if strings.TrimSpace(string(rest)) == "{}" {
+		if savedIP != nil {
+			if ok := s.savePlatformIP(writer, request, identity, *savedIP); !ok {
+				return
+			}
+		}
 		readback, snapErr := service.Snapshot(request.Context())
 		if snapErr != nil {
 			s.writeSettingsError(writer, request, snapErr)
@@ -207,6 +214,11 @@ func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.R
 	if inputErr != nil {
 		s.writeSettingsError(writer, request, inputErr)
 		return
+	}
+	if savedIP != nil {
+		if ok := s.savePlatformIP(writer, request, identity, *savedIP); !ok {
+			return
+		}
 	}
 	if savedIP != nil {
 		readback, snapErr := service.Snapshot(request.Context())

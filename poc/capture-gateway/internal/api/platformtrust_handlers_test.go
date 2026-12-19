@@ -181,6 +181,8 @@ type errInvalidPlatformIP struct{}
 
 func (errInvalidPlatformIP) Error() string { return "platform_ip must be a literal IP address" }
 
+func (errInvalidPlatformIP) Unwrap() error { return platformtrust.ErrInvalidPlatformIP }
+
 func TestPlatformIPOnlyPutReturnsReadbackWithoutOperation(t *testing.T) {
 	updateCalled := false
 	saveCalled := false
@@ -232,5 +234,41 @@ func TestPlatformIPOnlyPutReturnsReadbackWithoutOperation(t *testing.T) {
 	}
 	if payload["saved_platform_ip"] != "172.16.196.77" {
 		t.Fatalf("readback = %v", payload)
+	}
+}
+
+func TestPlatformIPPutValidatesBrokersBeforeSaving(t *testing.T) {
+	saveCalled := false
+	server := New(nil, "test-token")
+	server.ConfigureConsole(&fakeConsole{})
+	server.ConfigureSettings(&settingsStubService{
+		snapshotFn: func(context.Context) (settings.SettingsSnapshot, error) {
+			return settings.SettingsSnapshot{
+				Platform: settings.PlatformSettingsState{
+					CategoryState: settings.CategoryState[settings.PlatformSettings]{
+						Desired: &settings.PlatformSettings{KafkaBrokers: []string{"172.16.196.77:9094"}},
+					},
+				},
+			}, nil
+		},
+	}, nil)
+	server.ConfigurePlatformTrust(&platformTrustStub{
+		saveIPFn: func(context.Context, string, string) error {
+			saveCalled = true
+			return nil
+		},
+	})
+	body := `{"platform_ip":"172.16.196.77","kafka_brokers":"not-an-array"}`
+	request := httptest.NewRequest(http.MethodPut, "/v1/settings/platform", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer test-token")
+	request.Header.Set("Idempotency-Key", "bad-brokers-1")
+	request.Header.Set("If-Match", "1")
+	request.Header.Set("X-Admin-Password", "policy-password")
+	response := httptestRecorder(server, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid brokers status = %d body=%s", response.Code, response.Body.String())
+	}
+	if saveCalled {
+		t.Fatal("platform_ip was saved before the brokers body was validated")
 	}
 }

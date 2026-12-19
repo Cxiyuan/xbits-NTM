@@ -599,3 +599,106 @@ func TestSaveSettingsIPRejectsInvalidLiteral(t *testing.T) {
 		t.Fatal("invalid save left a projection")
 	}
 }
+
+func TestStatusKeepsSavedTriStateWhenBound(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	trust, err := platform.New(testPlatformIP, cert, now, "operator")
+	if err != nil {
+		t.Fatalf("trust: %v", err)
+	}
+	if err := platform.WriteAtomic(service.trustPath, trust, platform.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write trust: %v", err)
+	}
+	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); err != nil {
+		t.Fatalf("save set: %v", err)
+	}
+	status := service.Status()
+	if !status.Bound || status.SettingsPlatformIP != testPlatformIP || status.SettingsPlatformIPState != string(PlatformIPSet) {
+		t.Fatalf("bound/set status = %+v", status)
+	}
+	if err := service.SaveSettingsIP(context.Background(), "operator", ""); err != nil {
+		t.Fatalf("save cleared: %v", err)
+	}
+	status = service.Status()
+	if !status.Bound || status.SettingsPlatformIPState != string(PlatformIPCleared) || status.SettingsPlatformIP != "" {
+		t.Fatalf("bound/cleared status = %+v", status)
+	}
+	// Unset with a bound trust keeps the saved fields empty but state unset.
+	unsetDir := t.TempDir()
+	unsetSettings := filepath.Join(unsetDir, "settings")
+	if err := os.Mkdir(unsetSettings, 0o750); err != nil {
+		t.Fatalf("settings dir: %v", err)
+	}
+	unsetService, err := NewService(Options{
+		TrustPath:      filepath.Join(unsetDir, "trust.json"),
+		IntentPath:     filepath.Join(unsetDir, "apply.json"),
+		SettingsIPPath: filepath.Join(unsetSettings, "platform-ip"),
+		StatePath:      filepath.Join(unsetSettings, "state"),
+		LastApplyPath:  filepath.Join(unsetDir, "last-apply.json"),
+	})
+	if err != nil {
+		t.Fatalf("unset service: %v", err)
+	}
+	if err := platform.WriteAtomic(unsetService.trustPath, trust, platform.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write unset trust: %v", err)
+	}
+	status = unsetService.Status()
+	if !status.Bound || status.SettingsPlatformIPState != string(PlatformIPUnset) || status.SettingsPlatformIP != "" {
+		t.Fatalf("bound/unset status = %+v", status)
+	}
+}
+
+func TestSaveSettingsIPFailureSentinelsAndAudit(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, auditor := newTestService(t, cert)
+	if err := service.SaveSettingsIP(context.Background(), "operator", "not-an-ip"); !errors.Is(err, ErrInvalidPlatformIP) {
+		t.Fatalf("invalid error = %v", err)
+	}
+	foundRejected := false
+	for _, event := range auditor.events {
+		if event.Action == "platform_trust_ip_saved" && event.Outcome == "rejected" && event.ReasonCode == "invalid_platform_ip" {
+			foundRejected = true
+		}
+	}
+	if !foundRejected {
+		t.Fatalf("invalid save audit missing: %+v", auditor.events)
+	}
+	// State read failure (state path is a directory).
+	service.statePath = t.TempDir()
+	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); !errors.Is(err, ErrSettingsIPStorage) {
+		t.Fatalf("state read failure error = %v", err)
+	}
+	// Projection write failure (projection path is a directory).
+	service.statePath = filepath.Join(filepath.Dir(service.settingsIPPath), "state")
+	service.settingsIPPath = t.TempDir()
+	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); !errors.Is(err, ErrSettingsIPStorage) {
+		t.Fatalf("projection failure error = %v", err)
+	}
+	// Audit failure after a successful save.
+	auditService, _ := NewService(Options{
+		TrustPath:      filepath.Join(dirFor(t), "trust.json"),
+		IntentPath:     filepath.Join(dirFor(t), "apply.json"),
+		SettingsIPPath: filepath.Join(mkSettingsDir(t), "platform-ip"),
+		StatePath:      filepath.Join(mkSettingsDir(t), "state"),
+		LastApplyPath:  filepath.Join(dirFor(t), "last-apply.json"),
+		Auditor:        func(AuditEvent) error { return errors.New("ledger down") },
+	})
+	if err := auditService.SaveSettingsIP(context.Background(), "operator", testPlatformIP); !errors.Is(err, ErrSettingsIPAudit) {
+		t.Fatalf("audit failure error = %v", err)
+	}
+}
+
+func mkSettingsDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings")
+	if err := os.Mkdir(settings, 0o750); err != nil {
+		t.Fatalf("settings dir: %v", err)
+	}
+	return settings
+}
+
+func dirFor(t *testing.T) string { return t.TempDir() }

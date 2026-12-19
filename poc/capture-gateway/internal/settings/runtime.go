@@ -76,7 +76,6 @@ type RestartObservation struct {
 // fail closed instead of claiming a value was applied.
 type Hooks struct {
 	ApplyPlatformFunc         func(context.Context, []string) error
-	PlatformIPChangedFunc     func(context.Context, Principal, string, string) error
 	ApplyCaptureHotFunc       func(context.Context, CaptureSettings) error
 	ApplyRecordingPolicyFunc  func(context.Context, RecordingSettings) error
 	ApplySuppressionHotFunc   func(context.Context, SuppressionSettings) error

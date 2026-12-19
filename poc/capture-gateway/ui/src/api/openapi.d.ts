@@ -1471,11 +1471,11 @@ export interface components {
             platform_ip?: string | null;
         };
         PlatformSettingsInput: {
-            /** @description Saved platform target: an IPv4 or IPv6 literal without a port, hostname or brackets. Changing it (including explicit clear) invalidates the old platform trust and requires a new probe/bind. Omitting the property preserves the saved value. */
+            /** @description Saved platform target: an IPv4 or IPv6 literal without a port, hostname or brackets. It is stored separately from the revisioned brokers (no desired/applied/operation entry); an explicit empty string clears it. Omitting the property preserves the saved value. */
             platform_ip?: string;
             /** @description Candidate upper-level platform Kafka brokers. Equality for duplicate rejection is evaluated after default-port completion, hostname lowercasing, and IPv6 canonicalization. */
-            kafka_brokers: components["schemas"]["KafkaBrokerInput"][];
-        };
+            kafka_brokers?: components["schemas"]["KafkaBrokerInput"][];
+        } | unknown | unknown;
         PlatformSettings: {
             kafka_brokers: components["schemas"]["KafkaBrokerEndpoint"][];
         };
@@ -1609,7 +1609,7 @@ export interface components {
             platform_tls_bound: boolean;
             /** @description Trust record platform IP (read-only). */
             bound_platform_ip: string | null;
-            /** @description Saved settings platform_ip (read-only; empty string means explicitly cleared). */
+            /** @description Saved settings platform_ip (read-only). null when never set or explicitly cleared; saved_platform_ip_state distinguishes unset, set and cleared. */
             saved_platform_ip: string | null;
             /**
              * @description Tri-state of the saved value; cleared is distinct from never set.
@@ -2180,7 +2180,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Only platform_ip changed (or brokers already equal the saved target): the value was saved and the read-back document is returned. No operation is created and applied_revision is unchanged. */
+            /** @description Only platform_ip changed (or brokers already equal the saved target): the value was saved and the read-back document is returned. No operation is created, applied_revision is unchanged, and If-Match is not consumed for the separate saved value. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2219,7 +2219,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description If-Match does not equal the current desired_revision (precondition_failed). No write occurs. */
+            /** @description For a body that changes kafka_brokers, If-Match does not equal the current desired_revision (precondition_failed); no write occurs. A platform_ip-only or unchanged-broker PUT returns 200 and does not apply the revision precondition. */
             412: {
                 headers: {
                     [name: string]: unknown;

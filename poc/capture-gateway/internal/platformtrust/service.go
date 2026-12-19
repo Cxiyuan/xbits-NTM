@@ -52,6 +52,12 @@ var (
 	ErrProbeMismatch = errors.New("platform trust probe platform_ip mismatch")
 	// ErrIntentRejected means the binding intent could not be written.
 	ErrIntentRejected = errors.New("platform trust intent rejected")
+	// ErrSettingsIPStorage marks a state/projection persistence failure.
+	ErrSettingsIPStorage = errors.New("settings platform_ip storage is unavailable")
+	// ErrSettingsIPAudit marks an audit-ledger failure for a saved value.
+	ErrSettingsIPAudit = errors.New("settings platform_ip audit is unavailable")
+	// ErrInvalidPlatformIP marks a user-supplied literal that failed validation.
+	ErrInvalidPlatformIP = errors.New("settings platform_ip is invalid")
 )
 
 // AuditEvent is one platform trust audit record. The gateway wiring appends it
@@ -156,6 +162,7 @@ type Service struct {
 	lastErr        string
 	lastApplied    string
 	settingsDirErr error
+	settingsMu     sync.Mutex
 }
 
 // NewService validates the fixed paths and returns the trust service.
@@ -272,6 +279,10 @@ func (s *Service) Status() Status {
 		s.recordApplyResult(status.ApplyOutcome, status.ApplyIntentSHA256)
 		return status
 	}
+	savedIP := status.SettingsPlatformIP
+	savedState := status.SettingsPlatformIPState
+	savedAt := status.SettingsPlatformIPUpdatedAt
+	savedBy := status.SettingsPlatformIPUpdatedBy
 	applyOutcome := status.ApplyOutcome
 	applyReason := status.ApplyReason
 	applyAt := status.ApplyAt
@@ -292,6 +303,10 @@ func (s *Service) Status() Status {
 	if s.settingsDirErr != nil {
 		status.LastError = s.settingsDirErr.Error()
 	}
+	status.SettingsPlatformIP = savedIP
+	status.SettingsPlatformIPState = savedState
+	status.SettingsPlatformIPUpdatedAt = savedAt
+	status.SettingsPlatformIPUpdatedBy = savedBy
 	status.ApplyOutcome = applyOutcome
 	status.ApplyReason = applyReason
 	status.ApplyAt = applyAt
@@ -375,6 +390,10 @@ func (s *Service) writeStateDocument(document platformIPStateDocument) error {
 		_ = os.Remove(temp)
 		return fmt.Errorf("replace settings platform_ip state: %w", err)
 	}
+	if directory, err := os.Open(filepath.Dir(s.statePath)); err == nil {
+		_ = directory.Sync()
+		_ = directory.Close()
+	}
 	return nil
 }
 
@@ -452,18 +471,21 @@ func (s *Service) RecordBackfill(actor, platformIP string) error {
 // success; on failure the projection is removed (fail-closed) and the state is
 // retried from storage at startup.
 func (s *Service) SaveSettingsIP(_ context.Context, actor, platformIP string) error {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	normalized := ""
 	if strings.TrimSpace(platformIP) != "" {
 		var normalizeErr error
 		normalized, normalizeErr = platform.NormalizePlatformIP(platformIP)
 		if normalizeErr != nil {
 			_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, Details: map[string]any{"new_platform_ip": platformIP}})
-			return normalizeErr
+			return fmt.Errorf("%w: %v", ErrInvalidPlatformIP, normalizeErr)
 		}
 	}
 	document, err := s.readStateDocument()
 	if err != nil {
-		return err
+		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_read_failed", Actor: actor})
+		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
 	}
 	oldIP := document.IP
 	now := s.now().UTC()
@@ -473,19 +495,20 @@ func (s *Service) SaveSettingsIP(_ context.Context, actor, platformIP string) er
 		normalized = ""
 	}
 	if err := s.writeStateDocument(next); err != nil {
-		return err
+		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_write_failed", Actor: actor})
+		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
 	}
 	if err := s.writeProjection(normalized); err != nil {
 		s.DisableSettingsIP()
 		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "projection_write_failed", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized}})
-		return err
+		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
 	}
 	if err := s.audit(AuditEvent{
 		Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: actor,
 		Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized},
 	}); err != nil {
 		s.DisableSettingsIP()
-		return fmt.Errorf("platform trust audit unavailable: %w", err)
+		return fmt.Errorf("%w: %v", ErrSettingsIPAudit, err)
 	}
 	return nil
 }

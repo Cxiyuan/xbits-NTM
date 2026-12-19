@@ -857,7 +857,8 @@ paths:
           description: >-
             Only platform_ip changed (or brokers already equal the saved
             target): the value was saved and the read-back document is
-            returned. No operation is created and applied_revision is unchanged.
+            returned. No operation is created, applied_revision is unchanged,
+            and If-Match is not consumed for the separate saved value.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/PlatformSettingsState"}
@@ -893,8 +894,10 @@ paths:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
         "412":
           description: >-
-            If-Match does not equal the current desired_revision
-            (precondition_failed). No write occurs.
+            For a body that changes kafka_brokers, If-Match does not equal the
+            current desired_revision (precondition_failed); no write occurs.
+            A platform_ip-only or unchanged-broker PUT returns 200 and does not
+            apply the revision precondition.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
@@ -3277,16 +3280,18 @@ components:
     PlatformSettingsInput:
       type: object
       additionalProperties: false
-      required: [kafka_brokers]
+      anyOf:
+        - required: [kafka_brokers]
+        - required: [platform_ip]
       properties:
         platform_ip:
           type: string
           maxLength: 64
           description: >-
             Saved platform target: an IPv4 or IPv6 literal without a port,
-            hostname or brackets. Changing it (including explicit clear)
-            invalidates the old platform trust and requires a new probe/bind.
-            Omitting the property preserves the saved value.
+            hostname or brackets. It is stored separately from the revisioned
+            brokers (no desired/applied/operation entry); an explicit empty
+            string clears it. Omitting the property preserves the saved value.
         kafka_brokers:
           type: array
           minItems: 1
@@ -3537,7 +3542,10 @@ components:
           description: Trust record platform IP (read-only).
         saved_platform_ip:
           type: [string, "null"]
-          description: Saved settings platform_ip (read-only; empty string means explicitly cleared).
+          description: >-
+            Saved settings platform_ip (read-only). null when never set or
+            explicitly cleared; saved_platform_ip_state distinguishes unset,
+            set and cleared.
         saved_platform_ip_state:
           type: [string, "null"]
           enum: [unset, set, cleared, null]
