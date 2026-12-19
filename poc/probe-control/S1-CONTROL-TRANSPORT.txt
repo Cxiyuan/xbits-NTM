@@ -344,16 +344,20 @@ when the normalized event bytes plus a bounded reserve would cross the cap, and
 Open rotates an already-over-limit active file. Read validation keeps a 16 KiB
 generation margin so a legacy over-limit append is still readable; normal
 appends use the in-memory tail built at Open instead of re-reading every
-generation; the tail cache is bound to the active file's device+inode, size and
-mtime, and any change triggers one bounded full-chain validation. An
-append-only change may be refreshed from the new bytes only when the retained
-prefix hash still equals the cached lastHash; a prefix hash mismatch or
-truncate/rewrite forces a full re-read instead of reusing a stale
-nextSeq/prev-hash. The total preserved history may exceed 4 MiB after restart.
-There is no automatic pruning or archival and no upper bound on total history:
-at the deployment retention threshold (recommended 1 GiB total footprint) stop
-the service, back up the whole generation set, and after review manually remove
-the oldest generation; `audit-repair` only rotates an over-limit active
+generation; the tail cache is bound to the active file's device+inode, size,
+mtime and ctime, and any active-identity change triggers one bounded full-chain
+validation (chmod/chown/rsync touching ctime only causes a re-read, not a hard
+error). A change to the sealed-generation set (generation count, oldest/newest
+sealed inode+size+mtime) is a hard pre-write error `audit: generation_set_changed`
+because the retained prefix is gone; no byte is written and the tail does not
+advance. This is a consistency check, not tamper-proofing: an in-place rewrite
+with the same inode/size/mtime can only be found by an explicit Open/ReadAll
+full-chain validation. The total preserved history may exceed 4 MiB after
+restart. There is no automatic pruning or archival and no upper bound on total
+history; deletion of any generation file is unsupported. At the deployment
+retention threshold (recommended 1 GiB total footprint) stop the service, back
+up the whole generation set, then restore the whole set or perform a formal
+reset/rebuild of the ledger; `audit-repair` only rotates an over-limit active
 generation and validates the cross-generation chain, it does not archive or
 delete sealed generations. Open/ReadAll cost grows linearly with total history
 (12,186 events was about 227 ms in the reference run); Append is unaffected by

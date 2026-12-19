@@ -2,8 +2,10 @@ package probeid
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -661,4 +663,145 @@ func TestAuditTailCacheDetectsTruncateRewriteSameSize(t *testing.T) {
 	if len(events) != 2 || events[1].PrevHash != events[0].EntryHash {
 		t.Fatalf("truncate/rewrite tail = %+v", events)
 	}
+}
+
+func TestAuditTailCacheDetectsCtimeRestoredRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe-identity-audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1", Reason: "AAAA"}
+	if err := l.Append(event); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalMtime := info.ModTime()
+	alternate := rewriteSingleEventReason(t, path, "AAAA", "BBBB")
+	time.Sleep(2 * time.Millisecond)
+	if err := os.WriteFile(path, alternate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Restore the mtime that the cache saw; ctime still changes.
+	if err := os.Chtimes(path, originalMtime, originalMtime); err != nil {
+		t.Fatal(err)
+	}
+	event.Reason = "CCCC"
+	if err := l.Append(event); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := l.ReadAll()
+	if err != nil {
+		t.Fatalf("ctime-restored rewrite corrupted chain: %v", err)
+	}
+	if len(events) != 2 || events[1].PrevHash != events[0].EntryHash {
+		t.Fatalf("ctime-restored rewrite tail = %+v", events)
+	}
+}
+
+func auditWithSealedGenerations(t *testing.T) (*AuditLog, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "probe-identity-audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.limit = 1024
+	for i := 0; i < 60; i++ {
+		if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path + ".2"); err == nil {
+			break
+		}
+	}
+	if _, err := os.Stat(path + ".1"); err != nil {
+		t.Fatalf("fixture has no newest sealed generation: %v", err)
+	}
+	if _, err := os.Stat(path + ".2"); err != nil {
+		t.Fatalf("fixture has no oldest sealed generation: %v", err)
+	}
+	return l, path
+}
+
+func assertGenerationSetChanged(t *testing.T, l *AuditLog, path string) {
+	t.Helper()
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextSeq, lastHash := l.nextSeq, l.lastHash
+	err = l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"})
+	if err == nil {
+		t.Fatal("Append silently reused the tail after the sealed generation set changed")
+	}
+	if CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("sealed-change code = %q, err=%v", CodeOf(err), err)
+	}
+	var probeErr *Error
+	if !errors.As(err, &probeErr) || probeErr.Detail != "generation_set_changed" {
+		t.Fatalf("sealed-change detail = %#v", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Size() != before.Size() {
+		t.Fatalf("active file changed on sealed-set error: %d -> %d", before.Size(), after.Size())
+	}
+	if l.nextSeq != nextSeq || l.lastHash != lastHash {
+		t.Fatalf("tail advanced on sealed-set error: %d/%s -> %d/%s", nextSeq, lastHash, l.nextSeq, l.lastHash)
+	}
+}
+
+func TestAuditTailCacheDetectsDeletedNewestSealedGeneration(t *testing.T) {
+	l, path := auditWithSealedGenerations(t)
+	if err := os.Remove(path + ".1"); err != nil {
+		t.Fatal(err)
+	}
+	assertGenerationSetChanged(t, l, path)
+}
+
+func TestAuditTailCacheDetectsDeletedOldestSealedGeneration(t *testing.T) {
+	l, path := auditWithSealedGenerations(t)
+	oldest := 0
+	for n := 1; ; n++ {
+		if _, err := os.Stat(path + "." + strconv.Itoa(n)); err != nil {
+			break
+		}
+		oldest = n
+	}
+	if oldest < 2 {
+		t.Fatalf("fixture has only %d sealed generation(s)", oldest)
+	}
+	if err := os.Remove(path + "." + strconv.Itoa(oldest)); err != nil {
+		t.Fatal(err)
+	}
+	assertGenerationSetChanged(t, l, path)
+}
+
+func TestAuditTailCacheDetectsReplacedOldestSealedGeneration(t *testing.T) {
+	l, path := auditWithSealedGenerations(t)
+	oldest := 0
+	for n := 1; ; n++ {
+		if _, err := os.Stat(path + "." + strconv.Itoa(n)); err != nil {
+			break
+		}
+		oldest = n
+	}
+	oldestPath := path + "." + strconv.Itoa(oldest)
+	raw, err := os.ReadFile(oldestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(oldestPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldestPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertGenerationSetChanged(t, l, path)
 }

@@ -39,6 +39,7 @@ func TestControlTransportContractDocument(t *testing.T) {
 		"minimal one-key identity set",
 		"ID-AC-13",
 		"TLS-AC-13",
+		"generation_set_changed",
 		"CANCELLED",
 		"THREAT MODEL",
 		"remote revocation",

@@ -418,12 +418,18 @@ block below, so an endpoint can only be exempted by listing it here.
   revived. Total ledger history has no automatic pruning/archival and no upper
   bound: at the deployment retention threshold (recommended 1 GiB total
   footprint) stop the service, back up the whole `probe-identity-audit.jsonl*`
-  generation set, and after review manually remove the oldest generation.
-  `audit-repair` only rotates an over-limit active generation and validates the
+  generation set, then restore the whole set or perform a formal reset/rebuild
+  of the ledger; deletion of any generation file is unsupported. `audit-repair`
+  only rotates an over-limit active generation and validates the
   cross-generation chain; it does not archive or delete sealed generations.
   Open/ReadAll cost grows linearly with total history (reference: 12,186 events
-  about 227 ms); Append is unaffected because it uses the in-memory tail. A crashed rotation may leave `.rotate-tmp-*` (0600
-  root); it is never read as a ledger generation and Open/rotate removes it.
+  about 227 ms); Append is unaffected because it uses the in-memory tail. The
+  tail binds active device+inode+size+mtime+ctime and the sealed generation set;
+  active changes only trigger a full re-read, while a sealed-set change is a
+  hard pre-write `audit: generation_set_changed` with no write and no tail
+  advance. This is a consistency check, not tamper-proofing. A crashed rotation
+  may leave `.rotate-tmp-*` (0600 root); it is never read as a ledger generation
+  and Open/rotate removes it.
   401/403 are unsigned signals: they fail the current request and
   drive backoff, never clear pending/approved state, never change an accepted
   binding, never drop a pending command and never imply revocation. This
