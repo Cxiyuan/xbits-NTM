@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -107,6 +108,16 @@ func (s *Service) Close() error {
 	return s.repo.Close()
 }
 
+func (s *Service) noteLegacyPlatformKey(ctx context.Context, state storeState) {
+	record, ok := state.Categories[CategoryPlatform]
+	if !ok {
+		return
+	}
+	if bytes.Contains(record.DesiredJSON, []byte(`"platform_ip"`)) || bytes.Contains(record.AppliedJSON, []byte(`"platform_ip"`)) {
+		s.currentRuntime().PlatformLegacyKeyIgnored(ctx)
+	}
+}
+
 func (s *Service) timestamp() time.Time {
 	return s.now().UTC().Truncate(time.Microsecond)
 }
@@ -123,6 +134,9 @@ func (s *Service) lockCategory(category Category) func() {
 
 func (s *Service) Snapshot(ctx context.Context) (SettingsSnapshot, error) {
 	state, err := s.repo.ReadState(ctx)
+	if err == nil {
+		s.noteLegacyPlatformKey(ctx, state)
+	}
 	if err != nil {
 		return SettingsSnapshot{}, err
 	}
@@ -787,6 +801,9 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 
 func (s *Service) StartupOverlay(ctx context.Context) (StartupOverlay, error) {
 	state, err := s.repo.ReadState(ctx)
+	if err == nil {
+		s.noteLegacyPlatformKey(ctx, state)
+	}
 	if err != nil {
 		return StartupOverlay{}, err
 	}

@@ -218,7 +218,11 @@ func writePlatformTrustError(writer http.ResponseWriter, request *http.Request, 
 	case errors.Is(err, platformtrust.ErrSettingsIPAudit):
 		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_audit_unavailable", "the console audit ledger is unavailable; the action was refused")
 	case errors.Is(err, platformtrust.ErrSettingsIPStorage):
-		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_storage_unavailable", "the saved platform_ip could not be persisted")
+		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_storage_unavailable", "settings platform_ip state could not be persisted; the previous value is unchanged")
+	case errors.Is(err, platformtrust.ErrSettingsIPProjection):
+		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_projection_failed", "platform_ip was not changed: the verifier projection failed and the previous value was restored; restart or re-save repairs the projection")
+	case errors.Is(err, platformtrust.ErrSettingsIPAudit):
+		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_audit_unavailable", "platform_ip was not changed: the audit ledger is unavailable and the previous value was restored")
 	default:
 		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_unavailable", "platform trust operation failed")
 	}

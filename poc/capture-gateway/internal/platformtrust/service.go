@@ -54,6 +54,8 @@ var (
 	ErrIntentRejected = errors.New("platform trust intent rejected")
 	// ErrSettingsIPStorage marks a state/projection persistence failure.
 	ErrSettingsIPStorage = errors.New("settings platform_ip storage is unavailable")
+	// ErrSettingsIPProjection means the verifier projection could not be written.
+	ErrSettingsIPProjection = errors.New("settings platform_ip projection could not be written")
 	// ErrSettingsIPAudit marks an audit-ledger failure for a saved value.
 	ErrSettingsIPAudit = errors.New("settings platform_ip audit is unavailable")
 	// ErrInvalidPlatformIP marks a user-supplied literal that failed validation.
@@ -382,19 +384,77 @@ func (s *Service) writeStateDocument(document platformIPStateDocument) error {
 	if err != nil {
 		return err
 	}
-	temp := s.statePath + ".tmp"
-	if err := os.WriteFile(temp, data, 0o640); err != nil {
-		return fmt.Errorf("write settings platform_ip state: %w", err)
+	return writeFileSyncAtomic(s.statePath, data, 0o640)
+}
+
+func writeFileSyncAtomic(path string, data []byte, mode os.FileMode) error {
+	temp := path + ".tmp"
+	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return fmt.Errorf("open temp %s: %w", filepath.Base(path), err)
 	}
-	if err := os.Rename(temp, s.statePath); err != nil {
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
 		_ = os.Remove(temp)
-		return fmt.Errorf("replace settings platform_ip state: %w", err)
+		return fmt.Errorf("write temp %s: %w", filepath.Base(path), err)
 	}
-	if directory, err := os.Open(filepath.Dir(s.statePath)); err == nil {
-		_ = directory.Sync()
-		_ = directory.Close()
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(temp)
+		return fmt.Errorf("fsync temp %s: %w", filepath.Base(path), err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(temp)
+		return fmt.Errorf("close temp %s: %w", filepath.Base(path), err)
+	}
+	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return fmt.Errorf("rename %s: %w", filepath.Base(path), err)
+	}
+	directory, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("open state directory: %w", err)
+	}
+	defer func() { _ = directory.Close() }()
+	if err := directory.Sync(); err != nil {
+		return fmt.Errorf("fsync state directory: %w", err)
 	}
 	return nil
+}
+
+type fileSnapshot struct {
+	exists bool
+	data   []byte
+	mode   os.FileMode
+}
+
+func readFileSnapshot(path string) (fileSnapshot, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fileSnapshot{}, nil
+		}
+		return fileSnapshot{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fileSnapshot{}, err
+	}
+	return fileSnapshot{exists: true, data: data, mode: info.Mode().Perm()}, nil
+}
+
+func restoreFileSnapshot(path string, snapshot fileSnapshot) error {
+	if !snapshot.exists {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if directory, err := os.Open(filepath.Dir(path)); err == nil {
+			_ = directory.Sync()
+			_ = directory.Close()
+		}
+		return nil
+	}
+	return writeFileSyncAtomic(path, snapshot.data, snapshot.mode)
 }
 
 // writeProjection writes/removes the verifier-visible projection.
@@ -482,6 +542,16 @@ func (s *Service) SaveSettingsIP(_ context.Context, actor, platformIP string) er
 			return fmt.Errorf("%w: %v", ErrInvalidPlatformIP, normalizeErr)
 		}
 	}
+	stateBefore, err := readFileSnapshot(s.statePath)
+	if err != nil {
+		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_read_failed", Actor: actor})
+		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
+	}
+	projectionBefore, err := readFileSnapshot(s.settingsIPPath)
+	if err != nil {
+		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_read_failed", Actor: actor})
+		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
+	}
 	document, err := s.readStateDocument()
 	if err != nil {
 		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_read_failed", Actor: actor})
@@ -490,24 +560,30 @@ func (s *Service) SaveSettingsIP(_ context.Context, actor, platformIP string) er
 	oldIP := document.IP
 	now := s.now().UTC()
 	next := platformIPStateDocument{State: PlatformIPSet, IP: normalized, UpdatedAt: now, UpdatedBy: actor}
-	if strings.TrimSpace(platformIP) == "" {
+	if normalized == "" {
 		next = platformIPStateDocument{State: PlatformIPCleared, UpdatedAt: now, UpdatedBy: actor}
-		normalized = ""
+	}
+	rollback := func() {
+		_ = restoreFileSnapshot(s.settingsIPPath, projectionBefore)
+		_ = restoreFileSnapshot(s.statePath, stateBefore)
+	}
+	// Projection first, then state, then audit: any failure restores the exact
+	// pre-save bytes of both files, so a restart cannot publish a rejected value.
+	if err := s.writeProjection(normalized); err != nil {
+		rollback()
+		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "projection_write_failed", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized}})
+		return fmt.Errorf("%w: %v", ErrSettingsIPProjection, err)
 	}
 	if err := s.writeStateDocument(next); err != nil {
+		rollback()
 		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_write_failed", Actor: actor})
-		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
-	}
-	if err := s.writeProjection(normalized); err != nil {
-		s.DisableSettingsIP()
-		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "projection_write_failed", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized}})
 		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
 	}
 	if err := s.audit(AuditEvent{
 		Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: actor,
 		Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized},
 	}); err != nil {
-		s.DisableSettingsIP()
+		rollback()
 		return fmt.Errorf("%w: %v", ErrSettingsIPAudit, err)
 	}
 	return nil

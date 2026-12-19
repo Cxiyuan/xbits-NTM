@@ -135,7 +135,7 @@ export function PlatformTrustPanel({
             {platform.saved_platform_ip_state === 'cleared'
               ? '已显式清空（出站 fail-closed）'
               : savedTarget === ''
-                ? '未配置（需在设置中保存）'
+                ? '由设置页管理'
                 : savedTarget}
           </dd>
         </div>

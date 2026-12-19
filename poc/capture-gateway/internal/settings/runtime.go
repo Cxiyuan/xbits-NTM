@@ -59,6 +59,7 @@ type Runtime interface {
 	SystemInfo(context.Context) RuntimeSystemInfo
 	NormalizationDerived(context.Context) NormalizationDerived
 	PlatformTrust(context.Context) PlatformTrustStatus
+	PlatformLegacyKeyIgnored(context.Context)
 	ObserveRestart(context.Context) RestartObservation
 }
 
@@ -75,17 +76,18 @@ type RestartObservation struct {
 // Hooks is the narrow adapter used by the capture-gateway binary. Missing hooks
 // fail closed instead of claiming a value was applied.
 type Hooks struct {
-	ApplyPlatformFunc         func(context.Context, []string) error
-	ApplyCaptureHotFunc       func(context.Context, CaptureSettings) error
-	ApplyRecordingPolicyFunc  func(context.Context, RecordingSettings) error
-	ApplySuppressionHotFunc   func(context.Context, SuppressionSettings) error
-	ApplyNormalizationFunc    func(context.Context, NormalizationSettings) error
-	PlatformHealthFunc        func(context.Context, []string) PlatformHealth
-	PlatformTrustFunc         func() PlatformTrustStatus
-	ObserveRestartFunc        func(context.Context) RestartObservation
-	NormalizationDerivedFunc  func(context.Context) NormalizationDerived
-	SystemInfoValue           RuntimeSystemInfo
-	NormalizationDerivedValue NormalizationDerived
+	ApplyPlatformFunc            func(context.Context, []string) error
+	ApplyCaptureHotFunc          func(context.Context, CaptureSettings) error
+	ApplyRecordingPolicyFunc     func(context.Context, RecordingSettings) error
+	ApplySuppressionHotFunc      func(context.Context, SuppressionSettings) error
+	ApplyNormalizationFunc       func(context.Context, NormalizationSettings) error
+	PlatformHealthFunc           func(context.Context, []string) PlatformHealth
+	PlatformTrustFunc            func() PlatformTrustStatus
+	PlatformLegacyKeyIgnoredFunc func(context.Context)
+	ObserveRestartFunc           func(context.Context) RestartObservation
+	NormalizationDerivedFunc     func(context.Context) NormalizationDerived
+	SystemInfoValue              RuntimeSystemInfo
+	NormalizationDerivedValue    NormalizationDerived
 }
 
 func (h Hooks) ApplyPlatform(ctx context.Context, brokers []string) error {
@@ -125,6 +127,12 @@ func (h Hooks) ApplyNormalization(ctx context.Context, value NormalizationSettin
 
 // PlatformTrust reports the read-only binding projection. Missing wiring means
 // "not bound": the gateway never invents a trust record.
+func (h Hooks) PlatformLegacyKeyIgnored(ctx context.Context) {
+	if h.PlatformLegacyKeyIgnoredFunc != nil {
+		h.PlatformLegacyKeyIgnoredFunc(ctx)
+	}
+}
+
 func (h Hooks) PlatformTrust(context.Context) PlatformTrustStatus {
 	if h.PlatformTrustFunc == nil {
 		return PlatformTrustStatus{ProbePort: 9094}

@@ -673,21 +673,41 @@ func TestSaveSettingsIPFailureSentinelsAndAudit(t *testing.T) {
 	}
 	// Projection write failure (projection path is a directory).
 	service.statePath = filepath.Join(filepath.Dir(service.settingsIPPath), "state")
-	service.settingsIPPath = t.TempDir()
-	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); !errors.Is(err, ErrSettingsIPStorage) {
+	service.settingsIPPath = filepath.Join(t.TempDir(), "missing", "platform-ip")
+	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); !errors.Is(err, ErrSettingsIPProjection) {
 		t.Fatalf("projection failure error = %v", err)
 	}
-	// Audit failure after a successful save.
-	auditService, _ := NewService(Options{
+	// Audit failure rolls back the state/projection to the previous value, and
+	// a fresh service/restart still sees the old value.
+	failAudit := false
+	rollbackService, _ := NewService(Options{
 		TrustPath:      filepath.Join(dirFor(t), "trust.json"),
 		IntentPath:     filepath.Join(dirFor(t), "apply.json"),
 		SettingsIPPath: filepath.Join(mkSettingsDir(t), "platform-ip"),
 		StatePath:      filepath.Join(mkSettingsDir(t), "state"),
 		LastApplyPath:  filepath.Join(dirFor(t), "last-apply.json"),
-		Auditor:        func(AuditEvent) error { return errors.New("ledger down") },
+		Auditor: func(AuditEvent) error {
+			if failAudit {
+				return errors.New("ledger down")
+			}
+			return nil
+		},
 	})
-	if err := auditService.SaveSettingsIP(context.Background(), "operator", testPlatformIP); !errors.Is(err, ErrSettingsIPAudit) {
+	if err := rollbackService.SaveSettingsIP(context.Background(), "operator", testPlatformIP); err != nil {
+		t.Fatalf("initial save: %v", err)
+	}
+	failAudit = true
+	if err := rollbackService.SaveSettingsIP(context.Background(), "operator", "172.16.196.78"); !errors.Is(err, ErrSettingsIPAudit) {
 		t.Fatalf("audit failure error = %v", err)
+	}
+	failAudit = false
+	document, err := rollbackService.readStateDocument()
+	if err != nil || document.IP != testPlatformIP {
+		t.Fatalf("audit failure did not restore state: %+v err=%v", document, err)
+	}
+	projected, err := platform.ReadSettingsPlatformIP(rollbackService.settingsIPPath)
+	if err != nil || projected != testPlatformIP {
+		t.Fatalf("audit failure did not restore projection: %q err=%v", projected, err)
 	}
 }
 

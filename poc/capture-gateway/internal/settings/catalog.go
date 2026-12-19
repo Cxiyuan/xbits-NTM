@@ -482,6 +482,12 @@ func validateStoredCategory(category Category, raw []byte) (map[string]any, erro
 	if err != nil || stored == nil {
 		return nil, ErrStoreUnavailable
 	}
+	if category == CategoryPlatform {
+		// Legacy development rows may still carry the removed platform_ip key.
+		// Ignore it (the saved value lives in its separate state document) but
+		// keep the store readable.
+		delete(stored, "platform_ip")
+	}
 	if !equalObjects(stored, parsed.Values) {
 		return nil, ErrStoreUnavailable
 	}

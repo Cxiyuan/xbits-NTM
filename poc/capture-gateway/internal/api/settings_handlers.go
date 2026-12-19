@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -122,25 +123,65 @@ func platformIPFieldPresent(body []byte) bool {
 	return present
 }
 
+var (
+	errDuplicateJSONKey    = errors.New("duplicate json key")
+	errNullPlatformIP      = errors.New("platform_ip must be a string")
+	errMixedPlatformIPBody = errors.New("platform_ip must be sent alone")
+)
+
 func splitPlatformIPBody(body []byte) ([]byte, *string, error) {
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(body, &object); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil, nil, errors.New("body must be a JSON object")
+	}
+	seen := make(map[string]struct{})
+	others := make(map[string]json.RawMessage)
+	var savedIP *string
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return nil, nil, err
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return nil, nil, errors.New("body key is not a string")
+		}
+		if _, duplicate := seen[key]; duplicate {
+			return nil, nil, errDuplicateJSONKey
+		}
+		seen[key] = struct{}{}
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return nil, nil, err
+		}
+		if key != "platform_ip" {
+			others[key] = raw
+			continue
+		}
+		if string(bytes.TrimSpace(raw)) == "null" {
+			return nil, nil, errNullPlatformIP
+		}
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return nil, nil, errNullPlatformIP
+		}
+		savedIP = &value
+	}
+	if _, err := decoder.Token(); err != nil {
 		return nil, nil, err
 	}
-	raw, present := object["platform_ip"]
-	if !present {
-		return body, nil, nil
+	if decoder.More() {
+		return nil, nil, errors.New("body has trailing data")
 	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, nil, err
+	if savedIP != nil && len(others) > 0 {
+		return nil, nil, errMixedPlatformIPBody
 	}
-	delete(object, "platform_ip")
-	rest, err := json.Marshal(object)
+	rest, err := json.Marshal(others)
 	if err != nil {
 		return nil, nil, err
 	}
-	return rest, &value, nil
+	return rest, savedIP, nil
 }
 
 func (s *Server) savePlatformIP(writer http.ResponseWriter, request *http.Request, identity settingsIdentity, platformIP string) bool {
@@ -193,14 +234,12 @@ func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.R
 	}
 	rest, savedIP, splitErr := splitPlatformIPBody(body)
 	if splitErr != nil {
-		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "platform settings body is invalid")
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "platform_ip must be sent alone as a string (duplicate keys and null are rejected)")
 		return
 	}
-	if strings.TrimSpace(string(rest)) == "{}" {
-		if savedIP != nil {
-			if ok := s.savePlatformIP(writer, request, identity, *savedIP); !ok {
-				return
-			}
+	if savedIP != nil {
+		if ok := s.savePlatformIP(writer, request, identity, *savedIP); !ok {
+			return
 		}
 		readback, snapErr := service.Snapshot(request.Context())
 		if snapErr != nil {
@@ -215,26 +254,21 @@ func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.R
 		s.writeSettingsError(writer, request, inputErr)
 		return
 	}
-	if savedIP != nil {
-		if ok := s.savePlatformIP(writer, request, identity, *savedIP); !ok {
-			return
-		}
+	// Brokers-only PUT that does not change the effective target returns the
+	// readback document instead of creating an operation.
+	readback, snapErr := service.Snapshot(request.Context())
+	if snapErr != nil {
+		s.writeSettingsError(writer, request, snapErr)
+		return
 	}
-	if savedIP != nil {
-		readback, snapErr := service.Snapshot(request.Context())
-		if snapErr != nil {
-			s.writeSettingsError(writer, request, snapErr)
-			return
-		}
-		desiredBrokers := []string(nil)
-		if readback.Platform.Desired != nil {
-			desiredBrokers = readback.Platform.Desired.KafkaBrokers
-		}
-		requestedBrokers, _ := parsedPlatformBrokers(parsed)
-		if reflect.DeepEqual(desiredBrokers, requestedBrokers) {
-			writeJSON(writer, http.StatusOK, readback.Platform)
-			return
-		}
+	requestedBrokers, _ := parsedPlatformBrokers(parsed)
+	desiredBrokers := []string(nil)
+	if readback.Platform.Desired != nil {
+		desiredBrokers = readback.Platform.Desired.KafkaBrokers
+	}
+	if reflect.DeepEqual(desiredBrokers, requestedBrokers) {
+		writeJSON(writer, http.StatusOK, readback.Platform)
+		return
 	}
 	operation, err := service.Update(request.Context(), settings.UpdateRequest{
 		Category:       parsed.Category,

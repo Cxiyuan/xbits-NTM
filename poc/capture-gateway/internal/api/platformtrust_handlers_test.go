@@ -258,17 +258,22 @@ func TestPlatformIPPutValidatesBrokersBeforeSaving(t *testing.T) {
 			return nil
 		},
 	})
-	body := `{"platform_ip":"172.16.196.77","kafka_brokers":"not-an-array"}`
-	request := httptest.NewRequest(http.MethodPut, "/v1/settings/platform", strings.NewReader(body))
-	request.Header.Set("Authorization", "Bearer test-token")
-	request.Header.Set("Idempotency-Key", "bad-brokers-1")
-	request.Header.Set("If-Match", "1")
-	request.Header.Set("X-Admin-Password", "policy-password")
-	response := httptestRecorder(server, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("invalid brokers status = %d body=%s", response.Code, response.Body.String())
+	for index, body := range []string{
+		`{"platform_ip":"172.16.196.77","kafka_brokers":"not-an-array"}`,
+		`{"platform_ip":null}`,
+		`{"platform_ip":"172.16.196.77","platform_ip":"172.16.196.78"}`,
+	} {
+		request := httptest.NewRequest(http.MethodPut, "/v1/settings/platform", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer test-token")
+		request.Header.Set("Idempotency-Key", "bad-ip-body-"+string(rune('a'+index)))
+		request.Header.Set("If-Match", "999")
+		request.Header.Set("X-Admin-Password", "policy-password")
+		response := httptestRecorder(server, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("invalid body %s status = %d body=%s", body, response.Code, response.Body.String())
+		}
 	}
 	if saveCalled {
-		t.Fatal("platform_ip was saved before the brokers body was validated")
+		t.Fatal("platform_ip was saved from a mixed, null or duplicate key body")
 	}
 }
