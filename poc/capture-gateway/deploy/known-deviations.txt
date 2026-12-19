@@ -60,7 +60,7 @@ block below, so an endpoint can only be exempted by listing it here.
   `xbits.capture.metrics.v1` keyed by `probe_id`, consumer reconciliation with
   `GetOffsetShell` (end minus begin) and field-level checks.
 
-## 4. Recording upload and segment endpoints are deferred in the 0.3.x line (P2 scope)
+## 4. Recording upload and segment endpoints are out of scope in the 0.3.x line (P2 scope)
 
 - **Status**: intentional scope boundary, not an undisclosed implementation
   behaviour. `RecordingStatus.upload`, `UploadState`, `UploadSegmentStatus` and
@@ -69,13 +69,13 @@ block below, so an endpoint can only be exempted by listing it here.
   upload or segment endpoints.
 - **Impact**: the P2 UI treats an absent `upload` as `未提供` and does not offer
   upload or segment actions. Upload status and the wider
-  `x-pcap-upload-candidate` workstream are deferred until separately approved.
+  `x-pcap-upload-candidate` workstream remain out of scope until separately approved.
 - **Plan and criterion**: a future contract revision defines the upload/segment
   routes, object-storage evidence and acceptance criteria before any gateway
   upload implementation or UI action is added. P2 acceptance does not include
   upload or segment verification.
 
-## 5. Profile write (TP-IFACE stage 3) is deferred (P2 scope)
+## 5. Profile write (TP-IFACE stage 3) is out of scope (P2 scope)
 
 - **Status**: the startup/runtime configuration API is read-only (`GET /v1/config/desired`
   and `GET /v1/config/applied` only). `x-deployment-profiles` and
@@ -350,11 +350,12 @@ block below, so an endpoint can only be exempted by listing it here.
   configuration or client-certificate key bindings. The non-transport command
   parser/Ed25519 verifier, table/decision/TTL/override runtime, local audit
   ledger and evidence chain stay enabled.
-- **Transport decision**: the probe control plane will use platform unified TLS
-  plus Ed25519 per-request signatures. Key rotation must keep an overlap of at
-  least 30 days. The
-  identity PR still adds revoke/enroll, root-only 0600 credentials, audit for
-  auth/replay/rotate/revoke, and TLS pinning.
+- **Transport decision**: the probe control plane uses platform unified TLS plus
+  Ed25519 per-request signatures for one approved local key. The identity PR
+  adds single-use token enrollment, root-only 0600 credentials, audit for
+  enrollment/auth/replay/cleanup, and TLS pinning. Rotation, console re-enroll
+  and remote revocation are cancelled by owner decision and are not a delivery
+  commitment.
 - **Mitigation on this branch**: `suppression.enabled=true` starts only the
   non-transport control runtime. During this transition the only live control
   behavior is local capture-all override polling plus TTL expiry (with the local
@@ -363,13 +364,98 @@ block below, so an endpoint can only be exempted by listing it here.
   channel waits for the identity PR. `deploy/config.example.json`
   omits listen/cert_file/key_file/client_ca_file and key certificate bindings.
 - **Plan and criterion**: the identity PR must add the outbound control pull,
-  Ed25519 per-request signature verification and key enrollment/rotation/revoke
-  with >=30-day overlap, TLS pinning and the platform API dependency; its
-  acceptance includes replay/rotation/revoke negatives and a live control
-  reachability test. Until that PR lands, no inbound S1 control transport is
-  considered available.
-- **Non-blocking follow-ups**: the new ControlRuntime Stop is bounded by the
-  existing expiry/override ticks and should get an explicit shutdown timeout;
-  ProcessCommand/FailOpen remain deliberately unexposed until the identity PR
-  wires an authenticated transport; the management API still requires an
-  explicit non-loopback TLS/auth deployment story.
+  Ed25519 per-request signature verification, single-use token enrollment, TLS
+  pinning and the platform API dependency; its acceptance includes replay and
+  unsigned-401/403 negatives and a live control reachability test. Rotation,
+  console re-enroll and signed revocation are not part of this minimal-set
+  acceptance and must not be marked passed.
+- **Non-blocking notes**: the new ControlRuntime Stop is bounded by the
+  existing expiry/override ticks; ProcessCommand/FailOpen remain deliberately
+  unexposed; the management API still requires an explicit non-loopback TLS/auth
+  deployment story.
+
+## 16. S1 probe control identity is outbound Ed25519; platform API and firewall ACL are external
+
+- **Status**: S1 transport split. This branch adds the probe-side outbound
+  identity only. It does not open an inbound suppression listener, does not
+  ship mTLS/client certificates or a shared HMAC secret, and does not change
+  PR #113. Ed25519 command signatures on received commands remain untouched.
+- **Behaviour**: the probe generates its Ed25519 key locally at
+  `/var/lib/xbits-ntm/control/probe-ed25519.key` (root 0600, never in
+  argv/env/log/ISO image). A single-use 32-byte enrollment token (43 base64url
+  characters, TTL 900s, `sha256-v1$...` only at rest, delivered
+  `/dev/console` -> `/dev/tty1` -> root-only fallback 0600) binds the public
+  key to `probe_id`/`key_id`; the token is generated on demand, not baked into
+  an image. Every control request is signed over
+  `v1\nMETHOD\npath?query\nprobe_id\nkey_id\ntimestamp\nrequest_seq\nsha256(body)`
+  with the five `X-Xbits-*` headers. `request_seq` is a durable, fsynced
+  high-water written before send; a write failure means no request is sent.
+  The time window is +/-300s as a secondary check. TLS is pinned by the SHA-256
+  of the leaf certificate DER bytes (`cert.Raw`) and fails closed; there is no
+  plaintext or HMAC fallback and no SPKI/SNI/hostname substitution. Until #116
+  (`poc/platform-trust`) merges, #117 carries the only local leaf-DER
+  implementation; after #116 merges it imports `platformtrust.LeafSHA256` and
+  deletes the local function. This version ships one approved binding and one
+  locally generated key. Rotation/overlap/commit, console re-enroll, remote
+  revocation and offline recovery are CANCELLED by owner decision and are not a
+  delivery commitment; their design is preserved only on the archived backup
+  branch. The production rotation/revocation path is unreachable and the
+  binding write surface is closed: no local CLI verb or unsigned response can
+  change the binding, SaveBinding accepts only pending/approved (rejected is
+  readable but not writable), and only a single-use token plus
+  platform-approved enrollment binds the key. Threat
+  model: transport encryption is provided by the platform egress firewall/TLS
+  path and platform-internal communication is trusted; this layer only
+  distinguishes which probe sent a request and does not claim per-probe
+  authentication, non-repudiation or protection against an insider forging a
+  request. Residual risk accepted by the owner: rotation is cancelled and the
+  fixed CA:TRUE/~99-year platform certificate profile (PT-01/PT-02) means the
+  same probe private key remains valid for the life of the binding. There is no
+  remote revocation; a lost device's holder can keep signing until the platform
+  removes that probe's trust (trust removal, not revocation). Local audit and
+  binding files are visible to the device holder. Offline recovery is an
+  on-site physical replacement/re-registration and the old key_id must not be
+  revived. Total ledger history has no automatic pruning/archival and no upper
+  bound: at the deployment retention threshold (recommended 1 GiB total
+  footprint) stop the service, back up the whole `probe-identity-audit.jsonl*`
+  generation set, then restore the whole set or perform a formal reset/rebuild
+  of the ledger; deletion of any generation file is unsupported. `audit-repair`
+  only rotates an over-limit active generation and validates the
+  cross-generation chain; it does not archive or delete sealed generations.
+  Open/ReadAll cost grows linearly with total history (reference: 12,186 events
+  about 227 ms); in single-writer steady state Append does not grow with total
+  history. Any external active-identity change (size/device/inode/mtime/ctime)
+  triggers one bounded full-chain validation; directory mtime/ctime changes
+  trigger a full-generation digest comparison (name plus dev/inode/size/mtime/
+  ctime for every generation), so a middle generation replaced by a new inode,
+  or with changed mtime/ctime, is detected. A changed digest is a hard pre-write
+  `audit: generation_set_changed` with no write and no tail advance.
+  Steady-state Append stats only the active file and directory; cross-instance
+  interleaving is a safety net and costs one full read per external change. This is a consistency check, not tamper-proofing. A crashed rotation
+  may leave `.rotate-tmp-*` (0600 root); it is never read as a ledger generation
+  and Open/rotate removes it.
+  401/403 are unsigned signals: they fail the current request and
+  drive backoff, never clear pending/approved state, never change an accepted
+  binding, never drop a pending command and never imply revocation. This
+  minimal-set acceptance must not mark the cancelled controls as passed.
+- **Path**: `/v1/probe-control/v1` is frozen for the client, mock, tests and
+  documentation; no reverse-proxy rewrite is part of the contract.
+- **Firewall source limitation (E-3)**: the platform control API is an external
+  dependency and is not implemented or exposed by this repository. Until
+  platform ACLs land, it must be bound only to the firewall source or the
+  platform internal/loopback address; direct connections from a non-firewall
+  source are rejected by that firewall/ACL. The probe side opens no inbound S1
+  listener at all. The reference verifier supports an explicit allowed-source
+  prefix list so the negative case is testable.
+- **Impact**: without the platform enroll/control service, the probe cannot
+  complete enrollment or pull control objects. The probe does not silently
+  degrade to plaintext, mTLS, HMAC or an inbound listener; capture and local
+  audit keep running.
+- **Plan and criterion**: the platform API (enroll, approval, control,
+  restart-safe sequence high-water) is delivered separately. Rotation and
+  remote revocation are cancelled by owner decision and are not a delivery
+  commitment. The S1 branch acceptance is `go test -race ./...` in
+  `poc/probe-control`, including the minimal AC set and the R1..R18/N1..N16
+  matrices in `poc/probe-control/S1-CONTROL-TRANSPORT.txt`; a live platform
+  reachability test is required before the control plane is advertised as
+  available.

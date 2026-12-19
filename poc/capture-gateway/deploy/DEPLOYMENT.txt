@@ -793,9 +793,10 @@ capture-all override polling and TTL expiry (with the local audit ledger and
 optional connector audit mirror). The authenticated control transport waits for
 the identity PR. `deploy/config.example.json` has no
 listen/cert_file/key_file/client_ca_file and the key registry has no client
-certificate binding. The identity PR will add platform TLS plus Ed25519
-per-request signatures, key enrollment/rotation/revoke with an overlap of at
-least 30 days, and TLS pinning. Until then no inbound S1 control endpoint is advertised.
+certificate binding. The identity PR adds platform TLS, Ed25519 per-request
+signatures, single-use token enrollment and TLS pinning for one approved key.
+Rotation and remote revocation are cancelled by owner decision and are not a
+delivery commitment. Until then no inbound S1 control endpoint is advertised.
 
 Upgrade note for legacy capture-gateway config: before starting this build,
 delete the six removed suppression keys `suppression.listen`,
@@ -805,3 +806,117 @@ delete the six removed suppression keys `suppression.listen`,
 fails closed with a message naming the first unknown field; it never silently
 ignores these transport credentials. `deploy/config.example.json` already
 omits them.
+
+S1 probe control identity (outbound-only Ed25519)
+-------------------------------------------------
+The S1 control plane is probe -> platform only. There is no inbound S1
+suppression listener, no client certificate/mTLS and no shared HMAC secret.
+Ed25519 command signatures on received commands are unchanged.
+
+Local layout (root-owned, directory 0700, files 0600):
+  /var/lib/xbits-ntm/control/probe-ed25519.key
+  /var/lib/xbits-ntm/control/probe-binding.json
+  /var/lib/xbits-ntm/control/probe-request-seq.json
+  /var/lib/xbits-ntm/control/enrollment-token.json
+  /var/lib/xbits-ntm/control/probe-identity-audit.jsonl
+  /var/lib/xbits-ntm/installer/probe-enrollment-token.txt (plaintext fallback only)
+
+First bind:
+  1) Generate the local key (never copy a key from the image or another probe):
+       /opt/xbits-ntm/probe-control/bin/probe-enroll keygen --dir /var/lib/xbits-ntm/control
+     The command prints only key_id and the public key.
+  2) On the physical console, issue a single-use token on demand:
+       /opt/xbits-ntm/probe-control/bin/probe-enroll token \
+         --dir /var/lib/xbits-ntm/control --binding-epoch 1
+     The token has a 900s TTL and is delivered to /dev/console, then /dev/tty1,
+     then the 0600 fallback. Do not pre-generate it during image build.
+  3) Enroll with the platform HTTPS address, pinned leaf DER SHA-256 and CA:
+       printf '%s\n' "$TOKEN" | /opt/xbits-ntm/probe-control/bin/probe-enroll \
+         enroll --dir /var/lib/xbits-ntm/control \
+         --url https://<platform>/v1/probe-control/v1 \
+         --probe-id <probe> --probe-version <version> \
+         --pin-sha256 <64 hex> --ca-file /etc/xbits-ntm/platform-ca.pem
+     The token is read from stdin, never argv. A pending response remains
+     pending; a rejected response is not approval. The fallback token file is
+     removed after approved enrollment.
+  4) Check the last valid binding:
+       /opt/xbits-ntm/probe-control/bin/probe-enroll status \
+         --dir /var/lib/xbits-ntm/control
+
+Every control request is signed over:
+  v1\nMETHOD\npath?query\nprobe_id\nkey_id\ntimestamp\nrequest_seq\nsha256(body)
+and carries X-Xbits-Probe-Id, X-Xbits-Key-Id, X-Xbits-Timestamp,
+X-Xbits-Request-Seq and X-Xbits-Signature. The frozen prefix is
+/v1/probe-control/v1 (no reverse-proxy rewrite).
+
+Operational rules:
+  - request_seq is persisted with fsync before send; a write failure means the
+    request is not sent. Never edit or reset the sequence file by hand.
+  - The timestamp window is +/-300s; the persisted sequence, not the clock, is
+    the primary replay boundary. A platform restart must not replay an old seq.
+  - A missing/malformed TLS pin, leaf DER mismatch or non-HTTPS URL fails closed.
+    There is no plaintext/insecure/HTTP fallback. The pin is `cert.Raw`
+    SHA-256; SPKI/SNI/hostname are never substituted. Until #116
+    (`poc/platform-trust`) merges, #117 carries the only local leaf-DER
+    implementation; after #116 merges it imports that package and deletes the
+    local function.
+  - This version ships one approved binding and one locally generated key.
+    Rotation/overlap/commit, console re-enroll, remote revocation and offline
+    recovery are CANCELLED by owner decision and are not a delivery commitment.
+    Their design lives only on the archived backup branch. The production
+    rotation/revocation path is unreachable and the binding write surface is closed:
+    no local CLI verb or unsigned enrollment response can change the binding,
+    SaveBinding accepts only pending/approved (rejected is readable but not
+    writable), and the only bind path is a single-use token plus a
+    platform-approved enrollment.
+  - Threat model (owner decision): transport encryption is provided by the
+    platform egress firewall/TLS path and communication inside the platform is
+    trusted. This layer only distinguishes which probe sent a request; it does
+    not claim per-probe authentication, non-repudiation or protection against a
+    malicious platform/insider forging a request. Platform approval and the
+    trust store remain the authority.
+  - Residual risk accepted by the owner: rotation is cancelled and the fixed
+    CA:TRUE/~99-year platform certificate profile (PT-01/PT-02) means the same
+    probe private key remains valid for the life of the binding. There is no
+    remote revocation: a lost device's holder can keep signing with the old key
+    until the platform removes that probe's trust (trust removal, not
+    revocation). The local audit and binding files are visible to the device
+    holder. Offline recovery is an on-site physical replacement/re-registration,
+    and the old key_id must not be revived.
+  - 401/403 are unsigned signals: they fail only the current request and drive
+    backoff/alerting. They must not clear pending/approved state, change an
+    accepted binding, drop a pending command or be treated as revocation.
+  - The fallback plaintext token is removed after approved enrollment. If that
+    delete fails, enrollment stays successful and `probe-enroll cleanup-token`
+    is the explicit retry entry.
+  - The platform API must be reachable only from the firewall source or the
+    platform internal/loopback address until ACLs are in place. Direct access
+    from a non-firewall source is a known external limitation, not a probe
+    fallback.
+  - Audit event names are enrollment.token_issued, enrollment.token_consumed,
+    probe.enrolled, probe.auth_ok, probe.auth_failed, probe.replay,
+    probe.rejected, probe.enroll_cleanup_failed, probe.request_intent and
+    probe.request_outcome. Audit is mandatory at every entry point; a nil
+    ledger is rejected. The ledger never stores the token, private key,
+    signature bytes or request body.
+
+Troubleshooting: a corrupt key/binding/sequence file fails closed; restore the
+last known-good root-only files from backup rather than loosening permissions.
+A local audit mismatch must be investigated and the ledger preserved. Audit
+generations are capped at 4 MiB at write time; `OpenAuditLog` rotates an active
+file that is already over the cap. The normal repair path is root-only
+`probe-enroll audit-repair --dir /var/lib/xbits-ntm/control`, which opens the
+ledger, rotates the over-limit active generation and validates the preserved
+cross-generation chain. If it reports `audit: generation_too_large`, stop the
+service, preserve every `probe-identity-audit.jsonl*` generation, back up the
+whole set and restore the last known-good ledger; deletion of any generation
+file is unsupported, so never edit or delete one generation by hand. At the
+deployment retention threshold, back up the whole set and restore the whole set
+or perform a formal reset/rebuild; `audit-repair` only rotates/validates, it
+does not archive or delete sealed generations. In single-writer steady state
+Append does not grow with total history; any external active-identity change
+triggers one full-chain validation, a directory-identity change triggers a
+full-generation digest comparison and a hard `audit: generation_set_changed`
+when generations were replaced/deleted, and cross-instance interleaving is only
+a safety net that pays one full read per external change. The full contract, the minimal AC set and the
+R1..R18/N1..N16 matrices are in poc/probe-control/S1-CONTROL-TRANSPORT.txt.
