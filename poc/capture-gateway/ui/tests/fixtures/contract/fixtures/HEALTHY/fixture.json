@@ -986,7 +986,9 @@
             "checked_at": "2026-12-15T00:00:00Z",
             "latency_ms": 12,
             "last_error": null
-          }
+          },
+          "platform_ip": "172.16.196.77",
+          "platform_ip_updated_at": "2026-12-15T00:00:00Z"
         },
         "capture": {
           "desired_revision": 2,

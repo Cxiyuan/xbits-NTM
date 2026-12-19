@@ -784,7 +784,7 @@ def baseline_settings_field_states(category: str) -> list[dict[str, Any]]:
     ]
 
 
-def baseline_settings_category(category: str) -> dict[str, Any]:
+def baseline_settings_category(category: str, include_platform_ip: bool = False) -> dict[str, Any]:
     state: dict[str, Any] = {
         "desired_revision": 2,
         "applied_revision": 2,
@@ -794,6 +794,9 @@ def baseline_settings_category(category: str) -> dict[str, Any]:
         "applied": copy.deepcopy(SETTINGS_VALUES[category]),
         "field_states": baseline_settings_field_states(category),
     }
+    if category == "platform" and include_platform_ip:
+        state["platform_ip"] = "172.16.196.77"
+        state["platform_ip_updated_at"] = T0
     if category == "normalization":
         state["derived"] = {
             "ndpi": {
@@ -839,7 +842,7 @@ def baseline_settings_summary() -> dict[str, Any]:
     }
 
 
-def baseline_settings_snapshot() -> dict[str, Any]:
+def baseline_settings_snapshot(include_platform_ip: bool = False) -> dict[str, Any]:
     bootstrap_effective = {
         "platform": {"kafka_brokers": ["bootstrap-kafka:9092"]},
         "capture": {"ring_mib": 128, "warn_percent": 80, "degrade_percent": 90},
@@ -927,7 +930,7 @@ def baseline_settings_snapshot() -> dict[str, Any]:
                 "log_max_retention_seconds": 604800,
             },
         },
-        "platform": baseline_settings_category("platform"),
+        "platform": baseline_settings_category("platform", include_platform_ip),
         "capture": baseline_settings_category("capture"),
         "recording": baseline_settings_category("recording"),
         "filters": baseline_settings_category("filters"),
@@ -948,6 +951,7 @@ def scenario_declares_settings(scenario: dict[str, Any]) -> bool:
 def baseline_responses(
     *,
     include_settings: bool,
+    include_platform_ip: bool,
     login_status: int,
     login_required_fields: set[str],
     renew_status: int,
@@ -998,7 +1002,7 @@ def baseline_responses(
         )
     if include_settings:
         responses["GET /v1/settings"] = response(
-            200, baseline_settings_snapshot()
+            200, baseline_settings_snapshot(include_platform_ip=include_platform_ip)
         )
         responses["GET /v1/settings/summary"] = response(
             200, baseline_settings_summary()
@@ -1037,6 +1041,7 @@ def build_case_fixture(
     responses = copy.deepcopy(
         baseline_responses(
             include_settings=bool(context["include_settings"]),
+            include_platform_ip=context.get("contract_version") == "0.4.1",
             login_status=int(context["login_status"]),
             login_required_fields=set(context["login_required_fields"]),
             renew_status=int(context["renew_status"]),
