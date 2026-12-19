@@ -144,12 +144,13 @@ type Service struct {
 	auditor        Auditor
 	now            func() time.Time
 
-	mu          sync.Mutex
-	pending     map[string]observation
-	lastProbe   time.Time
-	lastProbeBy map[string]time.Time
-	lastErr     string
-	lastApplied string
+	mu             sync.Mutex
+	pending        map[string]observation
+	lastProbe      time.Time
+	lastProbeBy    map[string]time.Time
+	lastErr        string
+	lastApplied    string
+	settingsDirErr error
 }
 
 // NewService validates the fixed paths and returns the trust service.
@@ -191,17 +192,19 @@ func NewService(options Options) (*Service, error) {
 	// The production directory is created by the packaged tmpfiles entry, not
 	// by the gateway process (which runs as uid 1000 and cannot write under
 	// /var/lib). Startup only validates what tmpfiles installed.
-	settingsInfo, err := os.Stat(settingsDir)
-	if err != nil || !settingsInfo.IsDir() {
-		return nil, fmt.Errorf("settings platform_ip directory %s is missing; install the xbits-platform-trust tmpfiles entry: %w", settingsDir, err)
+	settingsInfo, statErr := os.Stat(settingsDir)
+	var settingsDirErr error
+	switch {
+	case statErr != nil || !settingsInfo.IsDir():
+		settingsDirErr = fmt.Errorf("settings platform_ip directory %s is missing; install the xbits-platform-trust tmpfiles entry: %w", settingsDir, statErr)
+	case settingsInfo.Mode().Perm() != 0o750:
+		settingsDirErr = fmt.Errorf("settings platform_ip directory %s must be mode 0750", settingsDir)
+	default:
+		if stat, ok := settingsInfo.Sys().(*syscall.Stat_t); ok && stat.Uid != uint32(os.Getuid()) {
+			settingsDirErr = fmt.Errorf("settings platform_ip directory %s must be owned by uid %d", settingsDir, os.Getuid())
+		}
 	}
-	if settingsInfo.Mode().Perm() != 0o750 {
-		return nil, fmt.Errorf("settings platform_ip directory %s must be mode 0750", settingsDir)
-	}
-	if stat, ok := settingsInfo.Sys().(*syscall.Stat_t); ok && stat.Uid != uint32(os.Getuid()) {
-		return nil, fmt.Errorf("settings platform_ip directory %s must be owned by uid %d", settingsDir, os.Getuid())
-	}
-	if options.SettingsIPPath != "" {
+	if settingsDirErr != nil || options.SettingsIPPath != "" {
 		goto settingsDirReady
 	}
 	{
@@ -223,6 +226,7 @@ settingsDirReady:
 		settingsIPPath: settingsIPPath,
 		statePath:      statePath,
 		lastApplyPath:  lastApplyPath,
+		settingsDirErr: settingsDirErr,
 		probePort:      probePort,
 		probe:          probe,
 		auditor:        options.Auditor,
@@ -236,6 +240,9 @@ settingsDirReady:
 // unbound rather than as an error so settings can render the fail-closed state.
 func (s *Service) Status() Status {
 	status := Status{ProbePort: s.probePort}
+	if s.settingsDirErr != nil {
+		status.LastError = s.settingsDirErr.Error()
+	}
 	if result, ok := s.applyResult(); ok {
 		status.ApplyOutcome = result.Outcome
 		status.ApplyReason = result.Reason
@@ -336,6 +343,9 @@ func (s *Service) writeState(state PlatformIPState) error {
 // revoke intent or root apply. A failed publish removes the file rather than
 // leaving the old IP authorised.
 func (s *Service) PublishSettingsIP(platformIP string) error {
+	if s.settingsDirErr != nil {
+		return s.settingsDirErr
+	}
 	if strings.TrimSpace(platformIP) == "" {
 		if err := platform.RemoveSettingsPlatformIP(s.settingsIPPath); err != nil {
 			return err
@@ -354,6 +364,9 @@ func (s *Service) PublishSettingsIP(platformIP string) error {
 // SyncSettingsIP republishes an already-saved value at startup and disables
 // egress when it is empty. It never backfills by itself.
 func (s *Service) SyncSettingsIP(platformIP string) error {
+	if s.settingsDirErr != nil {
+		return s.settingsDirErr
+	}
 	if strings.TrimSpace(platformIP) == "" {
 		if s.readState() == PlatformIPCleared {
 			return platform.RemoveSettingsPlatformIP(s.settingsIPPath)
@@ -430,6 +443,9 @@ func (s *Service) PlatformIPChanged(ctx context.Context, actor, oldIP, newIP str
 // the returned pin is derived here and the bind step re-reads this observation
 // from memory.
 func (s *Service) Probe(ctx context.Context, rawIP string, port int, actor, requestID string) (SanitizedProbe, error) {
+	if s.settingsDirErr != nil {
+		return SanitizedProbe{}, s.settingsDirErr
+	}
 	ip, err := platform.NormalizePlatformIP(rawIP)
 	if err != nil {
 		_ = s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, RequestID: requestID})

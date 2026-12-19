@@ -363,11 +363,21 @@ func TestProductionDefaultSettingsIPDirIsCreated(t *testing.T) {
 	_ = os.RemoveAll(platform.SettingsIPDir)
 	// RED: without the packaged tmpfiles entry the default constructor must
 	// fail closed instead of silently creating /var/lib from the gateway uid.
-	if _, err := NewService(Options{
+	degraded, err := NewService(Options{
 		TrustPath:  filepath.Join(t.TempDir(), "trust.json"),
 		IntentPath: filepath.Join(t.TempDir(), "apply.json"),
-	}); err == nil {
-		t.Fatal("default constructor accepted a missing production settings dir")
+	})
+	if err != nil {
+		t.Fatalf("degraded service construction: %v", err)
+	}
+	if degraded.settingsDirErr == nil {
+		t.Fatal("missing production settings dir was not detected")
+	}
+	if err := degraded.PublishSettingsIP(testPlatformIP); err == nil {
+		t.Fatal("publish succeeded with a missing production settings dir")
+	}
+	if _, err := os.Stat(platform.SettingsIPDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("gateway created /var/lib/xbits-ntm itself")
 	}
 	// GREEN: simulate the packaged tmpfiles --create step.
 	if err := os.Mkdir(platform.SettingsIPDir, 0o750); err != nil {
