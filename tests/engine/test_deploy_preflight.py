@@ -216,6 +216,7 @@ class PreflightTests(unittest.TestCase):
         self.connector_env = self.connector_dir / "connector-gateway.env"
         self.suricata = self.root / "etc/suricata/suricata.yaml"
         self.state_parent = self.root / "var/lib/xbits-ntm"
+        self.settings_ip_dir = self.state_parent / "platform-trust-settings"
         self.capture_state = self.state_parent / "capture-gateway"
         self.connector_state = self.state_parent / "connector-gateway-state"
         self.epoch_root = self.state_parent / "connector-gateway-epoch"
@@ -231,6 +232,7 @@ class PreflightTests(unittest.TestCase):
         write_file(self.connector_config, json.dumps(self.connector_config_body()), 0o640)
         # State parent must stay root-owned 0755 (B3); leaves are 0700.
         make_dir(self.state_parent, 0o755)
+        make_dir(self.settings_ip_dir, 0o750)
         make_dir(self.capture_state, 0o700)
         make_dir(self.connector_state, 0o700)
         make_dir(self.epoch_root, 0o700)

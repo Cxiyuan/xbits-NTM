@@ -16,8 +16,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	platform "github.com/Cxiyuan/xbits-NTM/poc/platform-trust"
@@ -32,10 +34,10 @@ const (
 	// ProbeTTL bounds how long a captured certificate may be confirmed.
 	ProbeTTL = 10 * time.Minute
 
-	// ProbeMinInterval bounds how often a probe may be started. The target is
-	// restricted to the saved platform IP, so this is a confirmation-flow
-	// guard rather than the only protection.
-	ProbeMinInterval = 2 * time.Second
+	// ProbeMinInterval is the global probe guard; ProbeSessionMinInterval is
+	// the per-actor guard. Both are checked before any network dial.
+	ProbeMinInterval        = 2 * time.Second
+	ProbeSessionMinInterval = 5 * time.Second
 )
 
 var (
@@ -122,6 +124,7 @@ type Options struct {
 	IntentPath     string
 	SettingsIPPath string
 	StatePath      string
+	LastApplyPath  string
 	ProbePort      int
 	Probe          func(context.Context, string, int) (*x509.Certificate, error)
 	Auditor        Auditor
@@ -135,6 +138,7 @@ type Service struct {
 	intentPath     string
 	settingsIPPath string
 	statePath      string
+	lastApplyPath  string
 	probePort      int
 	probe          func(context.Context, string, int) (*x509.Certificate, error)
 	auditor        Auditor
@@ -143,6 +147,7 @@ type Service struct {
 	mu          sync.Mutex
 	pending     map[string]observation
 	lastProbe   time.Time
+	lastProbeBy map[string]time.Time
 	lastErr     string
 	lastApplied string
 }
@@ -178,16 +183,52 @@ func NewService(options Options) (*Service, error) {
 	if statePath == "" {
 		statePath = platform.SettingsIPFile + ".state"
 	}
+	lastApplyPath := options.LastApplyPath
+	if lastApplyPath == "" {
+		lastApplyPath = platform.LastApplyFile
+	}
+	settingsDir := filepath.Dir(settingsIPPath)
+	if err := os.MkdirAll(settingsDir, 0o750); err != nil {
+		return nil, fmt.Errorf("create settings platform_ip directory %s: %w", settingsDir, err)
+	}
+	if err := os.Chmod(settingsDir, 0o750); err != nil {
+		return nil, fmt.Errorf("chmod settings platform_ip directory %s: %w", settingsDir, err)
+	}
+	settingsInfo, err := os.Stat(settingsDir)
+	if err != nil || !settingsInfo.IsDir() {
+		return nil, fmt.Errorf("settings platform_ip directory %s is not a directory", settingsDir)
+	}
+	if stat, ok := settingsInfo.Sys().(*syscall.Stat_t); ok && stat.Uid != uint32(os.Getuid()) {
+		return nil, fmt.Errorf("settings platform_ip directory %s must be owned by uid %d", settingsDir, os.Getuid())
+	}
+	if options.SettingsIPPath != "" {
+		goto settingsDirReady
+	}
+	{
+		parentDir := filepath.Dir(settingsDir)
+		parentInfo, err := os.Lstat(parentDir)
+		if err != nil || !parentInfo.IsDir() || parentInfo.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("settings platform_ip parent %s must be a real directory", parentDir)
+		}
+		if parentStat, ok := parentInfo.Sys().(*syscall.Stat_t); ok {
+			if parentStat.Uid != 0 || parentInfo.Mode().Perm() != 0o755 {
+				return nil, fmt.Errorf("settings platform_ip parent %s must be root:root 0755", parentDir)
+			}
+		}
+	}
+settingsDirReady:
 	return &Service{
 		trustPath:      options.TrustPath,
 		intentPath:     options.IntentPath,
 		settingsIPPath: settingsIPPath,
 		statePath:      statePath,
+		lastApplyPath:  lastApplyPath,
 		probePort:      probePort,
 		probe:          probe,
 		auditor:        options.Auditor,
 		now:            now,
 		pending:        make(map[string]observation),
+		lastProbeBy:    make(map[string]time.Time),
 	}, nil
 }
 
@@ -211,6 +252,10 @@ func (s *Service) Status() Status {
 		s.recordApplyResult(status.ApplyOutcome, status.ApplyIntentSHA256)
 		return status
 	}
+	applyOutcome := status.ApplyOutcome
+	applyReason := status.ApplyReason
+	applyAt := status.ApplyAt
+	applySHA := status.ApplyIntentSHA256
 	status = Status{
 		Bound:        true,
 		PlatformIP:   trust.PlatformIP,
@@ -224,12 +269,16 @@ func (s *Service) Status() Status {
 		Actor:        trust.Actor,
 		ProbePort:    s.probePort,
 	}
+	status.ApplyOutcome = applyOutcome
+	status.ApplyReason = applyReason
+	status.ApplyAt = applyAt
+	status.ApplyIntentSHA256 = applySHA
 	s.recordApplyResult(status.ApplyOutcome, status.ApplyIntentSHA256)
 	return status
 }
 
 func (s *Service) applyResult() (platform.ApplyResult, bool) {
-	result, err := platform.ReadApplyResult(platform.LastApplyFile)
+	result, err := platform.ReadApplyResult(s.lastApplyPath)
 	if err != nil {
 		return platform.ApplyResult{}, false
 	}
@@ -392,20 +441,23 @@ func (s *Service) Probe(ctx context.Context, rawIP string, port int, actor, requ
 	if port < 1 || port > 65535 {
 		return SanitizedProbe{}, errors.New("probe port must be 1..65535")
 	}
-	cert, err := s.probe(ctx, ip, port)
-	if err != nil {
-		_ = s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "probe_failed", Actor: actor, RequestID: requestID, Details: map[string]any{"platform_ip": ip, "port": port}})
-		return SanitizedProbe{}, fmt.Errorf("platform certificate probe failed: %w", err)
-	}
 	now := s.now().UTC()
 	s.mu.Lock()
-	if !s.lastProbe.IsZero() && now.Sub(s.lastProbe) < ProbeMinInterval {
+	sessionLast := s.lastProbeBy[actor]
+	if (!s.lastProbe.IsZero() && now.Sub(s.lastProbe) < ProbeMinInterval) ||
+		(!sessionLast.IsZero() && now.Sub(sessionLast) < ProbeSessionMinInterval) {
 		s.mu.Unlock()
 		_ = s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "rate_limited", Actor: actor, RequestID: requestID})
 		return SanitizedProbe{}, ErrProbeRateLimited
 	}
 	s.lastProbe = now
+	s.lastProbeBy[actor] = now
 	s.mu.Unlock()
+	cert, err := s.probe(ctx, ip, port)
+	if err != nil {
+		_ = s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "probe_failed", Actor: actor, RequestID: requestID, Details: map[string]any{"platform_ip": ip, "port": port}})
+		return SanitizedProbe{}, fmt.Errorf("platform certificate probe failed: %w", err)
+	}
 	trust, err := platform.New(ip, cert, now, actor)
 	if err != nil {
 		_ = s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "certificate_rejected", Actor: actor, RequestID: requestID, Details: map[string]any{"platform_ip": ip, "port": port}})
@@ -509,7 +561,7 @@ func (s *Service) Bind(ctx context.Context, probeID, platformIP, savedPlatformIP
 			RequestedAt:   s.now().UTC(),
 			Actor:         actor,
 		}); err != nil {
-			_ = s.audit(AuditEvent{Action: "platform_trust_changed", Outcome: "rejected", ReasonCode: "revoke_intent_failed", Actor: actor, RequestID: requestID})
+			_ = s.audit(AuditEvent{Action: "bind_rejected", Outcome: "failed", ReasonCode: "revoke_intent_failed", Actor: actor, RequestID: requestID})
 			return Status{}, err
 		}
 	}
@@ -520,7 +572,7 @@ func (s *Service) Bind(ctx context.Context, probeID, platformIP, savedPlatformIP
 		RequestedAt:   s.now().UTC(),
 		Actor:         actor,
 	}, platform.WriteOptions{Mode: 0o660, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
-		_ = s.audit(AuditEvent{Action: "bind_requested", Outcome: "rejected", ReasonCode: "intent_write_failed", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "bind_rejected", Outcome: "failed", ReasonCode: "intent_write_failed", Actor: actor, RequestID: requestID})
 		return Status{}, fmt.Errorf("%w: %v", ErrIntentRejected, err)
 	}
 	s.mu.Lock()
@@ -543,7 +595,7 @@ func (s *Service) Revoke(ctx context.Context, actor, requestID string) error {
 		RequestedAt:   s.now().UTC(),
 		Actor:         actor,
 	}); err != nil {
-		_ = s.audit(AuditEvent{Action: "bind_requested", Outcome: "rejected", ReasonCode: "revoke_intent_failed", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "revoke_rejected", Outcome: "failed", ReasonCode: "revoke_intent_failed", Actor: actor, RequestID: requestID})
 		return err
 	}
 	return nil
@@ -592,11 +644,4 @@ func ProbePortFromEnv(lookup func(string) (string, bool)) int {
 		return DefaultProbePort
 	}
 	return port
-}
-
-// Ensure the trust directory exists for the intent when running from a
-// packaged deployment. The root helper owns the active directory; the gateway
-// only needs the intent directory.
-func EnsureIntentDir(path string) error {
-	return os.MkdirAll(strings.TrimSpace(path), 0o750)
 }

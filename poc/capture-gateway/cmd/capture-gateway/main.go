@@ -260,6 +260,16 @@ func run() error {
 		return fmt.Errorf("configure platform trust: %w", trustErr)
 	}
 	settingsService := settings.NewService(settingsRepo, bootstrapSeed, settings.Hooks{
+		ApplyPlatformFunc: func(context.Context, []string) error {
+			// The capture gateway does not own a Kafka client; the connector
+			// gateway consumes the platform target from its own config. The
+			// platform target update is therefore accepted here after the
+			// settings validator normalised it.
+			return nil
+		},
+		PlatformIPChangedFunc: func(ctx context.Context, principal settings.Principal, oldIP, newIP string) error {
+			return trustService.PlatformIPChanged(ctx, principal.ID, oldIP, newIP)
+		},
 		ApplyCaptureHotFunc:      service.ApplyCaptureSettingsHot,
 		ApplyRecordingPolicyFunc: service.ApplyRecordingSettings,
 		ApplySuppressionHotFunc:  service.ApplySuppressionSettingsHot,

@@ -512,7 +512,7 @@ x-settings-policy:
         probe_target: must-equal-saved-platform_ip
         bind_target: saved-platform_ip-equals-probe-and-request
         bound_projection: bound_platform_ip
-      audit_actions: [platform_trust_probe, platform_trust_bound, platform_trust_changed, platform_trust_ip_changed, platform_trust_apply_result, apply_failed]
+      audit_actions: [platform_trust_probe, bind_requested, bind_rejected, revoke_requested, revoke_rejected, platform_trust_ip_changed, platform_trust_apply_result, apply_failed]
   categories:
     - platform
     - capture

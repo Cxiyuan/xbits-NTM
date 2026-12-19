@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -112,5 +113,64 @@ func TestPlatformIPValidationAndPreserveOnOmit(t *testing.T) {
 	}
 	if oldIP != "172.16.196.77" || newIP != "" {
 		t.Fatalf("IP clear hook old=%q new=%q", oldIP, newIP)
+	}
+}
+
+func TestPlatformIPApplyFailureHasNoSideEffects(t *testing.T) {
+	failIP := true
+	ipCalls := 0
+	brokerCalls := 0
+	service, _ := newSeededSettingsService(t, Hooks{
+		ApplyPlatformFunc: func(context.Context, []string) error {
+			brokerCalls++
+			return nil
+		},
+		PlatformIPChangedFunc: func(context.Context, Principal, string, string) error {
+			ipCalls++
+			if failIP {
+				return errors.New("trust publish failed")
+			}
+			return nil
+		},
+	}, nil)
+	ctx := context.Background()
+	before, err := service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	beforeRevision := *before.Platform.DesiredRevision
+	if _, err := service.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.1"],"platform_ip":"172.16.196.77"}`, "ip-fail-1", beforeRevision)); err == nil {
+		t.Fatal("IP callback failure did not fail the update")
+	}
+	afterFailure, err := service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot after failure: %v", err)
+	}
+	if *afterFailure.Platform.DesiredRevision != beforeRevision {
+		t.Fatalf("desired revision advanced on failed IP apply: %d -> %d", beforeRevision, *afterFailure.Platform.DesiredRevision)
+	}
+	if afterFailure.Platform.Desired != nil && afterFailure.Platform.Desired.PlatformIP != "" {
+		t.Fatalf("failed IP apply persisted platform_ip: %+v", afterFailure.Platform.Desired)
+	}
+	if brokerCalls != 0 {
+		t.Fatalf("broker apply ran %d times after IP apply failure", brokerCalls)
+	}
+	failIP = false
+	op, err := service.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.1"],"platform_ip":"172.16.196.77"}`, "ip-ok-2", beforeRevision))
+	if err != nil {
+		t.Fatalf("successful IP update: %v", err)
+	}
+	if op.State != OperationApplied {
+		t.Fatalf("operation state = %s", op.State)
+	}
+	afterSuccess, err := service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot after success: %v", err)
+	}
+	if *afterSuccess.Platform.DesiredRevision != beforeRevision+1 || afterSuccess.Platform.Desired == nil || afterSuccess.Platform.Desired.PlatformIP != "172.16.196.77" {
+		t.Fatalf("successful update did not persist revision/IP: %+v", afterSuccess.Platform)
+	}
+	if ipCalls != 2 || brokerCalls != 1 {
+		t.Fatalf("call counts ip=%d broker=%d", ipCalls, brokerCalls)
 	}
 }

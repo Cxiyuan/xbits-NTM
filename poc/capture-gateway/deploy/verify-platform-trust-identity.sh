@@ -87,7 +87,8 @@ capture_group_csv=$(printf '%s\n' "$capture_groups" | groups_csv)
 
 INTENT_DIR=$WORK/var/lib/xbits-ntm/platform-trust
 TRUST_DIR=$WORK/etc/xbits-ntm/platform-trust
-mkdir -p "$INTENT_DIR" "$TRUST_DIR" "$WORK/etc/systemd/system"
+mkdir -p "$INTENT_DIR" "$TRUST_DIR" "$WORK/var/lib/xbits-ntm/platform-trust-settings" "$WORK/etc/systemd/system"
+chmod 0750 "$WORK/var/lib/xbits-ntm/platform-trust-settings"
 chmod 0755 "$WORK/var" "$WORK/var/lib" "$WORK/var/lib/xbits-ntm" "$WORK/etc" "$WORK/etc/systemd" "$WORK/etc/systemd/system"
 chown root:"$INTENT_GROUP" "$INTENT_DIR"
 chmod 0750 "$TRUST_DIR"

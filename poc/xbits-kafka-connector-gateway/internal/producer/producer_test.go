@@ -281,3 +281,78 @@ func TestProducerRebuildsClientOnTrustGeneration(t *testing.T) {
 		t.Fatalf("rebuild after revoke error = %v, want ErrNoTrust", err)
 	}
 }
+
+type racingVerifier struct {
+	rv           *platformtrust.ReloadingVerifier
+	settingsPath string
+	armed        bool
+	triggered    bool
+}
+
+func (r *racingVerifier) CheckEndpoint(context.Context, string) error {
+	if r.armed && !r.triggered {
+		r.triggered = true
+		_ = platformtrust.WriteSettingsPlatformIPAtomic(r.settingsPath, "172.16.196.78", platformtrust.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()})
+		// This refresh invokes the invalidation callback. If ensureClient held
+		// clientMu here, the callback would deadlock.
+		_ = r.rv.Generation()
+	}
+	return nil
+}
+
+func (r *racingVerifier) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return r.rv.DialContext(ctx, network, address)
+}
+
+func (r *racingVerifier) Generation() uint64 { return r.rv.Generation() }
+
+func TestEnsureClientGenerationChangeDoesNotDeadlock(t *testing.T) {
+	trustPath := testTrustFile(t)
+	settingsPath := filepath.Join(filepath.Dir(trustPath), "platform-ip")
+	reloading, err := platformtrust.NewReloadingVerifierWithSettings(trustPath, settingsPath)
+	if err != nil {
+		t.Fatalf("reloading verifier: %v", err)
+	}
+	defer reloading.Close()
+	racing := &racingVerifier{rv: reloading, settingsPath: settingsPath}
+	producer, err := NewKafkaProducerWithVerifier(Config{Brokers: []string{testPlatformIP + ":9092"}}, racing)
+	if err != nil {
+		t.Fatalf("producer: %v", err)
+	}
+	defer func() { _ = producer.Close() }()
+	racing.armed = true
+	done := make(chan error, 1)
+	go func() { _, err := producer.ensureClient(context.Background()); done <- err }()
+	select {
+	case <-done:
+		if !racing.triggered {
+			t.Fatal("generation change was not triggered inside ensureClient")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ensureClient deadlocked on the generation callback")
+	}
+}
+
+func TestEnsureClientObservesSettingsChangeWithoutWatcher(t *testing.T) {
+	trustPath := testTrustFile(t)
+	settingsPath := filepath.Join(filepath.Dir(trustPath), "platform-ip")
+	producer, err := NewKafkaProducerWithTrustAndSettings(Config{Brokers: []string{testPlatformIP + ":9092"}}, trustPath, settingsPath)
+	if err != nil {
+		t.Fatalf("producer: %v", err)
+	}
+	defer func() { _ = producer.Close() }()
+	// Only change the settings projection; do not call Generation from the test.
+	if err := platformtrust.WriteSettingsPlatformIPAtomic(settingsPath, "172.16.196.78", platformtrust.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write settings IP: %v", err)
+	}
+	_, err = producer.ensureClient(context.Background())
+	if !errors.Is(err, platformtrust.ErrNoTrust) {
+		t.Fatalf("ensureClient after settings change error = %v, want ErrNoTrust", err)
+	}
+	producer.clientMu.Lock()
+	client := producer.client
+	producer.clientMu.Unlock()
+	if client != nil {
+		t.Fatal("stale Kafka client was not closed before the next use")
+	}
+}

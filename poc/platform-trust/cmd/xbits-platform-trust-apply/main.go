@@ -56,6 +56,13 @@ func run(intentPath, trustPath, trustGroupName, intentGroupName string, dryRun b
 	readIntent := func() ([]byte, error) {
 		data, readErr := readIntentSecurely(intentPath, intentGID)
 		if readErr != nil {
+			// Best-effort read only for the audit hash: the apply still fails
+			// closed, but last-apply must never carry an empty intent_sha256.
+			if raw, rawErr := os.ReadFile(intentPath); rawErr == nil {
+				intentBytes = raw
+			} else {
+				intentBytes = []byte("unreadable-intent:" + readErr.Error())
+			}
 			return nil, readErr
 		}
 		intentBytes = data

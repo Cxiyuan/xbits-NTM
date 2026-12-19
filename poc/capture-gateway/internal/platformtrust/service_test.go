@@ -64,8 +64,11 @@ func newTestService(t *testing.T, cert *x509.Certificate) (*Service, *auditCaptu
 	dir := t.TempDir()
 	auditor := &auditCapture{}
 	service, err := NewService(Options{
-		TrustPath:  filepath.Join(dir, "trust.json"),
-		IntentPath: filepath.Join(dir, "apply.json"),
+		TrustPath:      filepath.Join(dir, "trust.json"),
+		IntentPath:     filepath.Join(dir, "apply.json"),
+		SettingsIPPath: filepath.Join(dir, "settings-platform-ip"),
+		StatePath:      filepath.Join(dir, "settings-platform-ip.state"),
+		LastApplyPath:  filepath.Join(dir, "last-apply.json"),
 		Probe: func(context.Context, string, int) (*x509.Certificate, error) {
 			return cert, nil
 		},
@@ -165,10 +168,13 @@ func TestBindRejectsExpiredProbe(t *testing.T) {
 	clock := now
 	dir := t.TempDir()
 	service, err := NewService(Options{
-		TrustPath:  filepath.Join(dir, "trust.json"),
-		IntentPath: filepath.Join(dir, "apply.json"),
-		Probe:      func(context.Context, string, int) (*x509.Certificate, error) { return cert, nil },
-		Now:        func() time.Time { return clock },
+		TrustPath:      filepath.Join(dir, "trust.json"),
+		IntentPath:     filepath.Join(dir, "apply.json"),
+		SettingsIPPath: filepath.Join(dir, "settings-platform-ip"),
+		StatePath:      filepath.Join(dir, "settings-platform-ip.state"),
+		LastApplyPath:  filepath.Join(dir, "last-apply.json"),
+		Probe:          func(context.Context, string, int) (*x509.Certificate, error) { return cert, nil },
+		Now:            func() time.Time { return clock },
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)
@@ -303,5 +309,159 @@ func TestProbeRateLimit(t *testing.T) {
 	}
 	if _, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator", "req-2"); !errors.Is(err, ErrProbeRateLimited) {
 		t.Fatalf("second probe error = %v, want ErrProbeRateLimited", err)
+	}
+}
+
+func TestPublishSettingsIPCreatesAndWritesProjection(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	if err := service.PublishSettingsIP(testPlatformIP); err != nil {
+		t.Fatalf("publish settings IP: %v", err)
+	}
+	info, err := os.Stat(service.settingsIPPath)
+	if err != nil {
+		t.Fatalf("settings projection was not written: %v", err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("settings projection mode = %o", info.Mode().Perm())
+	}
+	published, err := platform.ReadSettingsPlatformIP(service.settingsIPPath)
+	if err != nil || published != testPlatformIP {
+		t.Fatalf("published IP = %q err=%v", published, err)
+	}
+	if err := service.PublishSettingsIP(""); err != nil {
+		t.Fatalf("clear settings IP: %v", err)
+	}
+	if _, err := os.Stat(service.settingsIPPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cleared settings projection still exists: %v", err)
+	}
+	if service.readState() != PlatformIPCleared {
+		t.Fatalf("state after clear = %q", service.readState())
+	}
+}
+
+func TestProductionDefaultSettingsIPDirIsCreated(t *testing.T) {
+	if os.Getenv("XBITS_TEST_PRODUCTION_SETTINGS_DIR") != "1" {
+		t.Skip("set XBITS_TEST_PRODUCTION_SETTINGS_DIR=1 (run as root in CI) to test the production default path")
+	}
+	// Default constructor and default SettingsIPDir: the old tests all used a
+	// pre-existing temporary parent and missed this production gap.
+	parent := filepath.Dir(platform.SettingsIPDir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatalf("create production parent: %v", err)
+	}
+	if err := os.Chmod(parent, 0o755); err != nil {
+		t.Fatalf("chmod production parent: %v", err)
+	}
+	_ = os.RemoveAll(platform.SettingsIPDir)
+	service, err := NewService(Options{
+		TrustPath:  filepath.Join(t.TempDir(), "trust.json"),
+		IntentPath: filepath.Join(t.TempDir(), "apply.json"),
+	})
+	if err != nil {
+		t.Fatalf("default service: %v", err)
+	}
+	info, err := os.Stat(platform.SettingsIPDir)
+	if err != nil {
+		t.Fatalf("production settings dir was not created: %v", err)
+	}
+	if info.Mode().Perm() != 0o750 {
+		t.Fatalf("production settings dir mode = %o", info.Mode().Perm())
+	}
+	if err := service.PublishSettingsIP(testPlatformIP); err != nil {
+		t.Fatalf("publish to production default path: %v", err)
+	}
+	if _, err := platform.ReadSettingsPlatformIP(platform.SettingsIPFile); err != nil {
+		t.Fatalf("read production projection: %v", err)
+	}
+	_ = os.RemoveAll(platform.SettingsIPDir)
+}
+
+func TestAuditFailureActionsPerOperation(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, auditor := newTestService(t, cert)
+	// Force intent writes to fail by pointing the intent at a missing directory.
+	service.intentPath = filepath.Join(t.TempDir(), "missing", "apply.json")
+	probe, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator", "req-1")
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if _, err := service.Bind(context.Background(), probe.ProbeID, testPlatformIP, testPlatformIP, "operator", "req-2"); err == nil {
+		t.Fatal("bind with an unwritable intent succeeded")
+	}
+	if err := service.Revoke(context.Background(), "operator", "req-3"); err == nil {
+		t.Fatal("revoke with an unwritable intent succeeded")
+	}
+	var bindFailed, revokeFailed bool
+	for _, event := range auditor.events {
+		if event.Action == "bind_rejected" && event.Outcome == "failed" && event.ReasonCode == "intent_write_failed" {
+			bindFailed = true
+		}
+		if event.Action == "revoke_rejected" && event.Outcome == "failed" && event.ReasonCode == "revoke_intent_failed" {
+			revokeFailed = true
+		}
+	}
+	if !bindFailed || !revokeFailed {
+		t.Fatalf("failure audit actions = %+v", auditor.events)
+	}
+}
+
+func TestStatusPreservesLastApplyFieldsWhenTrustBound(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, auditor := newTestService(t, cert)
+	trust, err := platform.New(testPlatformIP, cert, now, "operator")
+	if err != nil {
+		t.Fatalf("trust: %v", err)
+	}
+	if err := platform.WriteAtomic(service.trustPath, trust, platform.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write trust: %v", err)
+	}
+	result := platform.ApplyResult{
+		SchemaVersion: platform.ApplyResultSchemaVersion,
+		Outcome:       "bound",
+		AppliedAt:     now,
+		IntentSHA256:  "abcdef",
+	}
+	if err := platform.WriteApplyResultAtomic(service.lastApplyPath, result, os.Getgid()); err != nil {
+		t.Fatalf("write apply result: %v", err)
+	}
+	status := service.Status()
+	if !status.Bound || status.ApplyOutcome != "bound" || status.ApplyIntentSHA256 != "abcdef" || !status.ApplyAt.Equal(now) {
+		t.Fatalf("status lost apply result or trust: %+v", status)
+	}
+	found := false
+	for _, event := range auditor.events {
+		if event.Action == "platform_trust_apply_result" && event.Outcome == "bound" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("apply-result audit missing: %+v", auditor.events)
+	}
+}
+
+func TestProbeRateLimitChecksBeforeNetwork(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	networkCalls := 0
+	service.probe = func(context.Context, string, int) (*x509.Certificate, error) {
+		networkCalls++
+		return cert, nil
+	}
+	if _, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator-a", "req-1"); err != nil {
+		t.Fatalf("first probe: %v", err)
+	}
+	if _, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator-a", "req-2"); !errors.Is(err, ErrProbeRateLimited) {
+		t.Fatalf("per-session rate error = %v", err)
+	}
+	if _, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator-b", "req-3"); !errors.Is(err, ErrProbeRateLimited) {
+		t.Fatalf("global rate error = %v", err)
+	}
+	if networkCalls != 1 {
+		t.Fatalf("rate-limited probes reached the network %d times, want 1", networkCalls)
 	}
 }

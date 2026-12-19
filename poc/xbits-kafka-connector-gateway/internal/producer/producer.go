@@ -173,6 +173,7 @@ type KafkaProducer struct {
 	stale       bool
 	closed      bool
 	rebuilds    uint64
+	generation  uint64
 	unsubscribe func()
 
 	produceTimeout time.Duration
@@ -293,27 +294,62 @@ func (p *KafkaProducer) invalidateClient() {
 // ensureClient returns a client built for the current trust generation,
 // rebuilding after a revoke/rebind. It fails closed while the trust record is
 // unbound or no longer authorises the configured brokers.
-func (p *KafkaProducer) ensureClient(ctx context.Context) (*kgo.Client, error) {
-	p.clientMu.Lock()
-	defer p.clientMu.Unlock()
-	if p.closed {
-		return nil, errors.New("kafka producer is closed")
+// currentGeneration reads the verifier generation without holding clientMu; the
+// generation refresh can invoke the invalidation callback, which takes that
+// lock. This is the fix for the re-entrant deadlock.
+func (p *KafkaProducer) currentGeneration() uint64 {
+	checker, ok := p.verifier.(interface{ Generation() uint64 })
+	if !ok {
+		return 0
 	}
-	if p.verifier == nil || len(p.cfg.Brokers) == 0 {
+	return checker.Generation()
+}
+
+// applyGeneration closes the current client if the generation advanced. It is
+// called on every use, so a trust change is observed synchronously instead of
+// waiting for the background watcher.
+func (p *KafkaProducer) applyGeneration(generation uint64) {
+	p.clientMu.Lock()
+	if p.generation == generation {
+		p.clientMu.Unlock()
+		return
+	}
+	p.generation = generation
+	p.stale = true
+	client := p.client
+	p.client = nil
+	p.clientMu.Unlock()
+	if client != nil {
+		client.Close()
+	}
+}
+
+func (p *KafkaProducer) ensureClient(ctx context.Context) (*kgo.Client, error) {
+	if p == nil || p.verifier == nil || len(p.cfg.Brokers) == 0 {
 		return nil, errors.New("kafka producer is not configured")
 	}
+	// Observe the trust generation before inspecting the cache; no verifier
+	// call may happen while clientMu is held (the callback takes it too).
+	p.applyGeneration(p.currentGeneration())
+	p.clientMu.Lock()
+	if p.closed {
+		p.clientMu.Unlock()
+		return nil, errors.New("kafka producer is closed")
+	}
 	if p.client != nil && !p.stale {
-		return p.client, nil
+		client := p.client
+		p.clientMu.Unlock()
+		return client, nil
 	}
-	if p.client != nil {
-		p.client.Close()
-		p.client = nil
-	}
+	p.clientMu.Unlock()
+
 	for _, broker := range p.cfg.Brokers {
 		if err := p.verifier.CheckEndpoint(ctx, broker); err != nil {
 			return nil, err
 		}
 	}
+	generation := p.currentGeneration()
+	p.applyGeneration(generation)
 	opts, err := buildClientOptions(p.cfg, p.verifier)
 	if err != nil {
 		return nil, err
@@ -323,9 +359,17 @@ func (p *KafkaProducer) ensureClient(ctx context.Context) (*kgo.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create kafka client: %w", err)
 	}
+	p.clientMu.Lock()
+	if p.closed {
+		p.clientMu.Unlock()
+		client.Close()
+		return nil, errors.New("kafka producer is closed")
+	}
 	p.client = client
 	p.stale = false
+	p.generation = generation
 	p.rebuilds++
+	p.clientMu.Unlock()
 	return client, nil
 }
 

@@ -217,6 +217,14 @@ jobs:
             -o dist/capture-gateway ./cmd/capture-gateway
           ./dist/capture-gateway --version
 
+      - name: Verify production settings platform_ip directory
+        working-directory: poc/capture-gateway
+        run: |
+          set -euo pipefail
+          sudo env PATH="$PATH" GOCACHE="$(mktemp -d)" \
+            XBITS_TEST_PRODUCTION_SETTINGS_DIR=1 \
+            go test ./internal/platformtrust -run TestProductionDefaultSettingsIPDir -count=1
+
       - name: Test platform trust module
         working-directory: poc/platform-trust
         run: |

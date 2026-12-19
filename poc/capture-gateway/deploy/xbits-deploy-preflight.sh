@@ -138,6 +138,7 @@ if [ -z "$TEST_ROOT" ]; then
     CAPTURE_STATE=/var/lib/xbits-ntm/capture-gateway
     PLATFORM_TRUST_DIR=/etc/xbits-ntm/platform-trust
     PLATFORM_INTENT_DIR=/var/lib/xbits-ntm/platform-trust
+    PLATFORM_SETTINGS_IP_DIR=/var/lib/xbits-ntm/platform-trust-settings
     PLATFORM_INTENT_GROUP=xbits-platform-trust
     PLATFORM_CAPTURE_UNIT=/etc/systemd/system/capture-gateway.service
     PLATFORM_CONNECTOR_UNIT=/etc/systemd/system/xbits-kafka-connector-gateway.service
@@ -171,6 +172,7 @@ else
     CAPTURE_STATE=$TEST_ROOT/var/lib/xbits-ntm/capture-gateway
     PLATFORM_TRUST_DIR=$TEST_ROOT/etc/xbits-ntm/platform-trust
     PLATFORM_INTENT_DIR=$TEST_ROOT/var/lib/xbits-ntm/platform-trust
+    PLATFORM_SETTINGS_IP_DIR=$TEST_ROOT/var/lib/xbits-ntm/platform-trust-settings
     PLATFORM_INTENT_GROUP=xbits-platform-trust
     PLATFORM_CAPTURE_UNIT=$TEST_ROOT/etc/systemd/system/capture-gateway.service
     PLATFORM_CONNECTOR_UNIT=$TEST_ROOT/etc/systemd/system/xbits-kafka-connector-gateway.service
@@ -1371,6 +1373,8 @@ check_platform_trust() {
     else
         pass "$label trust dir $PLATFORM_TRUST_DIR absent; platform egress is fail-closed until the first bind"
     fi
+    need_dir_mode_owner "$label settings platform_ip parent" "$(dirname "$PLATFORM_SETTINGS_IP_DIR")" 755 "$ROOT_UID" "$ROOT_GID"
+    need_dir_mode_owner "$label settings platform_ip dir" "$PLATFORM_SETTINGS_IP_DIR" 750 "$UID_EXPECTED" "$CONFIG_GROUP"
     if [ -e "$PLATFORM_INTENT_DIR" ]; then
         need_dir_mode_owner "$label intent dir" "$PLATFORM_INTENT_DIR" 2770 "$ROOT_UID" "$PLATFORM_INTENT_GROUP"
         intent_record="$PLATFORM_INTENT_DIR/apply.json"

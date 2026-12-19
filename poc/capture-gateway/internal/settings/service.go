@@ -385,6 +385,27 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 				}
 			}
 		}
+		if request.Category == CategoryPlatform {
+			var next PlatformSettings
+			if err := decodeTypedInto(requestValues, &next); err != nil {
+				return ErrInvalidRequest
+			}
+			oldIP := ""
+			if currentDesired != nil {
+				var current PlatformSettings
+				if err := decodeTypedInto(currentDesired, &current); err == nil {
+					oldIP = current.PlatformIP
+				}
+			}
+			if next.PlatformIP != oldIP {
+				// Execute the external trust transition before the settings
+				// commit: a failure returns without advancing desired/applied
+				// revisions or recording an operation.
+				if err := s.currentRuntime().PlatformIPChanged(ctx, request.Principal, oldIP, next.PlatformIP); err != nil {
+					return err
+				}
+			}
+		}
 		changedSet := make(map[string]struct{}, len(changed))
 		for _, field := range changed {
 			changedSet[field] = struct{}{}
@@ -629,21 +650,7 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 		if err := decodeTypedInto(staged.requestValues, &value); err != nil {
 			return SettingsApplyOperation{}, ErrInvalidRequest
 		}
-		oldIP := ""
-		if staged.currentDesired != nil {
-			var current PlatformSettings
-			if err := decodeTypedInto(staged.currentDesired, &current); err == nil {
-				oldIP = current.PlatformIP
-			}
-		}
-		if value.PlatformIP != oldIP {
-			if err := runtime.PlatformIPChanged(ctx, staged.principal, oldIP, value.PlatformIP); err != nil {
-				operationErr := runtimeOperationError(err, s.timestamp())
-				failures["platform_ip"] = operationErr
-			} else {
-				appliedFields["platform_ip"] = struct{}{}
-			}
-		}
+		appliedFields["platform_ip"] = struct{}{}
 		applyMode(ApplyHot, func(ctx context.Context) error {
 			return runtime.ApplyPlatform(ctx, append([]string(nil), value.KafkaBrokers...))
 		})
