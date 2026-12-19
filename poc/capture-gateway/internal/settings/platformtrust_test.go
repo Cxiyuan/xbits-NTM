@@ -160,7 +160,7 @@ func TestPlatformIPApplyFailureHasNoSideEffects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("successful IP update: %v", err)
 	}
-	if op.State != OperationApplied {
+	if op.State != OperationAccepted {
 		t.Fatalf("operation state = %s", op.State)
 	}
 	afterSuccess, err := service.Snapshot(ctx)

@@ -804,7 +804,7 @@ paths:
   /v1/settings/platform:
     put:
       operationId: putPlatformSettings
-      summary: Save the upper-level platform Kafka broker target
+      summary: Save the upper-level platform Kafka broker target (accepted)
       description: |
         Full replacement of the platform target. Each item may be IPv4, IPv6,
         hostname, host:port, or bracketed IPv6:port. Bare addresses use the
@@ -813,7 +813,11 @@ paths:
         ports, and duplicate normalized endpoints are rejected. The write is
         hot-applied to the Kafka connector after validation. A failed connector
         update leaves the previously applied target effective, records FAILED,
-        and retains desired for an explicit retry. Structural request errors
+        and retains desired for an explicit retry. kafka_brokers is stored as
+        ACCEPTED, not APPLIED: the capture gateway does not own a Kafka client
+        and the connector does not read settings, so a connector configuration
+        update is still required (item 296). platform_ip remains applied through
+        the trust projection and invalidation path. Structural request errors
         (malformed JSON, missing or invalid headers, wrong JSON types, missing
         properties, or additional properties) return 400. Broker value errors
         (syntax, forbidden components, port range, count, or normalized
@@ -3007,7 +3011,7 @@ components:
         PENDING until a restart confirms the new effective value.
     SettingsApplyState:
       type: string
-      enum: [UNKNOWN, PENDING, APPLYING, APPLIED, FAILED]
+      enum: [UNKNOWN, PENDING, APPLYING, APPLIED, ACCEPTED, FAILED]
       description: >-
         Per-field apply state. UNKNOWN is used before store initialization or
         before any observation. PENDING means the desired value is not yet
@@ -3016,7 +3020,7 @@ components:
         available to future recordings, without changing current recordings.
     SettingsOperationState:
       type: string
-      enum: [PENDING, APPLYING, APPLIED, FAILED, AWAITING_RESTART, SUPERSEDED]
+      enum: [PENDING, APPLYING, APPLIED, ACCEPTED, FAILED, AWAITING_RESTART, SUPERSEDED]
       description: >-
         PENDING and APPLYING are the only states that require polling. APPLIED
         is the terminal state for HOT-only, NEXT_RECORDING-only, and no-op

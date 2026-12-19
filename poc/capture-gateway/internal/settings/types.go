@@ -62,6 +62,7 @@ const (
 	ApplyPending  ApplyState = "PENDING"
 	ApplyApplying ApplyState = "APPLYING"
 	ApplyApplied  ApplyState = "APPLIED"
+	ApplyAccepted ApplyState = "ACCEPTED"
 	ApplyFailed   ApplyState = "FAILED"
 )
 
@@ -71,6 +72,7 @@ const (
 	OperationPending         OperationState = "PENDING"
 	OperationApplying        OperationState = "APPLYING"
 	OperationApplied         OperationState = "APPLIED"
+	OperationAccepted        OperationState = "ACCEPTED"
 	OperationFailed          OperationState = "FAILED"
 	OperationAwaitingRestart OperationState = "AWAITING_RESTART"
 	OperationSuperseded      OperationState = "SUPERSEDED"

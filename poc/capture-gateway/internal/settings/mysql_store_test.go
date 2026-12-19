@@ -197,7 +197,7 @@ func TestMySQLUpdateReplayAndPreconditionAcrossRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first update: %v", err)
 	}
-	if first.State != OperationApplied || applyA != 1 || applyB != 0 {
+	if first.State != OperationAccepted || applyA != 1 || applyB != 0 {
 		t.Fatalf("first operation = %+v applyA=%d applyB=%d", first, applyA, applyB)
 	}
 
@@ -205,7 +205,7 @@ func TestMySQLUpdateReplayAndPreconditionAcrossRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cross-repository replay: %v", err)
 	}
-	if replay.OperationID != first.OperationID || replay.State != OperationApplied || applyA != 1 || applyB != 0 {
+	if replay.OperationID != first.OperationID || replay.State != OperationAccepted || applyA != 1 || applyB != 0 {
 		t.Fatalf("replay = %+v applyA=%d applyB=%d", replay, applyA, applyB)
 	}
 	if _, err := svcB.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.2"]}`, "mysql-platform-1", 1)); !errors.Is(err, ErrIdempotencyConflict) {
@@ -218,11 +218,11 @@ func TestMySQLUpdateReplayAndPreconditionAcrossRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second repository update: %v", err)
 	}
-	if second.State != OperationApplied || second.DesiredRevision != 3 || applyA != 1 || applyB != 1 {
+	if second.State != OperationAccepted || second.DesiredRevision != 3 || applyA != 1 || applyB != 1 {
 		t.Fatalf("second operation = %+v applyA=%d applyB=%d", second, applyA, applyB)
 	}
 	stored, err := svcB.GetOperation(ctx, first.OperationID)
-	if err != nil || stored.OperationID != first.OperationID || stored.State != OperationApplied {
+	if err != nil || stored.OperationID != first.OperationID || stored.State != OperationAccepted {
 		t.Fatalf("stored operation = %+v err=%v", stored, err)
 	}
 	snapshot, err := svcB.Snapshot(ctx)

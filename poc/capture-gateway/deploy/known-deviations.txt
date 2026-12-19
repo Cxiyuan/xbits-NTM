@@ -405,6 +405,11 @@ block below, so an endpoint can only be exempted by listing it here.
   control and SASL as a second wave. There is no Kafka client certificate and no
   claim that only legitimate probes can write; a lost probe credential is
   revoked through the source ACL, not through TLS.
+- **settings kafka_brokers is accepted, not applied**: saving the platform
+  Kafka broker target stores the desired value and records ACCEPTED with
+  "connector configuration update required"; the capture gateway has no Kafka
+  client and the connector does not read MySQL settings. Real hot-apply is item
+  296. The API must never report this field as APPLIED.
 - **Kafka TLS end-to-end is verified**: the platform endpoint
   `172.16.196.77:9094` now serves TLS 1.3 with the pinned leaf
   (SHA-256 `84:A8:0B:75:...:95:BB`, SAN `IP:172.16.196.77`). A pinned producer

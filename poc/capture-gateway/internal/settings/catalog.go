@@ -368,6 +368,7 @@ func aggregateApplyState(fields []SettingsFieldState) ApplyState {
 	hasFailed := false
 	hasApplying := false
 	hasPending := false
+	hasAccepted := false
 	hasApplied := false
 	for _, field := range fields {
 		switch field.ApplyState {
@@ -377,6 +378,8 @@ func aggregateApplyState(fields []SettingsFieldState) ApplyState {
 			hasApplying = true
 		case ApplyPending:
 			hasPending = true
+		case ApplyAccepted:
+			hasAccepted = true
 		case ApplyApplied:
 			hasApplied = true
 		}
@@ -388,6 +391,8 @@ func aggregateApplyState(fields []SettingsFieldState) ApplyState {
 		return ApplyApplying
 	case hasPending:
 		return ApplyPending
+	case hasAccepted:
+		return ApplyAccepted
 	case hasApplied:
 		return ApplyApplied
 	default:
@@ -441,7 +446,7 @@ func validOperationError(value *OperationError) bool {
 
 func validOperationState(state OperationState) bool {
 	switch state {
-	case OperationPending, OperationApplying, OperationApplied, OperationFailed,
+	case OperationPending, OperationApplying, OperationApplied, OperationAccepted, OperationFailed,
 		OperationAwaitingRestart, OperationSuperseded:
 		return true
 	default:
@@ -604,7 +609,7 @@ func validateCategoryPayloads(spec CategorySpec, desired, applied map[string]any
 				return ErrStoreUnavailable
 			}
 		}
-		if applied != nil && equalJSONValue(fieldValue(desired, field.Field), fieldValue(applied, field.Field)) && field.ApplyState != ApplyApplied {
+		if applied != nil && equalJSONValue(fieldValue(desired, field.Field), fieldValue(applied, field.Field)) && field.ApplyState != ApplyApplied && field.ApplyState != ApplyAccepted {
 			// Reverting a RESTART field to the stored applied value is not proof
 			// that the running process holds that value. Keep it visibly
 			// PENDING/FAILED until ObserveRestart proves the effective value.

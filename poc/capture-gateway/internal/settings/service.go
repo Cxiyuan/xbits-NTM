@@ -721,6 +721,25 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 		finalFields = append(finalFields, field)
 	}
 
+	anyAccepted := false
+	if staged.operation.Category == CategoryPlatform {
+		for _, field := range staged.changed {
+			if field != "kafka_brokers" {
+				continue
+			}
+			if _, failed := failures[field]; failed {
+				continue
+			}
+			delete(appliedFields, field)
+			for index := range finalFields {
+				if finalFields[index].Field != "kafka_brokers" {
+					continue
+				}
+				finalFields[index].ApplyState = ApplyAccepted
+				anyAccepted = true
+			}
+		}
+	}
 	finalApplied := cloneMap(staged.currentApplied)
 	for _, field := range staged.changed {
 		if _, ok := appliedFields[field]; !ok {
@@ -745,6 +764,11 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 		if _, exists := finalApplied["platform_ip"]; !exists {
 			finalApplied["platform_ip"] = ""
 		}
+		if _, exists := finalApplied["kafka_brokers"]; !exists {
+			if brokers, ok := staged.requestValues["kafka_brokers"]; ok {
+				finalApplied["kafka_brokers"] = brokers
+			}
+		}
 		if equalJSONValue(fieldValue(staged.requestValues, "platform_ip"), fieldValue(finalApplied, "platform_ip")) {
 			if _, failed := failures["platform_ip"]; !failed {
 				appliedFields["platform_ip"] = struct{}{}
@@ -767,7 +791,7 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 			}
 		}
 	}
-	if finalApplied != nil && (staged.currentApplied != nil || allApplied) {
+	if finalApplied != nil && (staged.currentApplied != nil || allApplied || len(appliedFields) > 0) {
 		encoded, err := encodeJSONObject(finalApplied)
 		if err != nil {
 			return SettingsApplyOperation{}, ErrStoreUnavailable
@@ -807,6 +831,8 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 		operation.State = OperationFailed
 	case anyPendingRestart:
 		operation.State = OperationAwaitingRestart
+	case anyAccepted:
+		operation.State = OperationAccepted
 	default:
 		operation.State = OperationApplied
 	}
@@ -1191,7 +1217,7 @@ func ensureReadyTx(ctx context.Context, tx Tx) error {
 
 func validApplyState(state ApplyState) bool {
 	switch state {
-	case ApplyUnknown, ApplyPending, ApplyApplying, ApplyApplied, ApplyFailed:
+	case ApplyUnknown, ApplyPending, ApplyApplying, ApplyApplied, ApplyAccepted, ApplyFailed:
 		return true
 	default:
 		return false
@@ -1416,6 +1442,7 @@ func aggregateApplyStates(states []ApplyState) ApplyState {
 	hasFailed := false
 	hasApplying := false
 	hasPending := false
+	hasAccepted := false
 	hasApplied := false
 	for _, state := range states {
 		switch state {
@@ -1425,6 +1452,8 @@ func aggregateApplyStates(states []ApplyState) ApplyState {
 			hasApplying = true
 		case ApplyPending:
 			hasPending = true
+		case ApplyAccepted:
+			hasAccepted = true
 		case ApplyApplied:
 			hasApplied = true
 		}
@@ -1436,6 +1465,8 @@ func aggregateApplyStates(states []ApplyState) ApplyState {
 		return ApplyApplying
 	case hasPending:
 		return ApplyPending
+	case hasAccepted:
+		return ApplyAccepted
 	case hasApplied:
 		return ApplyApplied
 	default:

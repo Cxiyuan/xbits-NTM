@@ -2419,11 +2419,12 @@ def _check_settings_contract(openapi: dict[str, Any]) -> None:
         ],
         "SettingsSource": ["mysql", "bootstrap_file", "environment", "default"],
         "ApplyMode": ["HOT", "RESTART", "NEXT_RECORDING"],
-        "SettingsApplyState": ["UNKNOWN", "PENDING", "APPLYING", "APPLIED", "FAILED"],
+        "SettingsApplyState": ["UNKNOWN", "PENDING", "APPLYING", "APPLIED", "ACCEPTED", "FAILED"],
         "SettingsOperationState": [
             "PENDING",
             "APPLYING",
             "APPLIED",
+            "ACCEPTED",
             "FAILED",
             "AWAITING_RESTART",
             "SUPERSEDED",

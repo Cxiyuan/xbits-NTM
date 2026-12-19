@@ -221,7 +221,7 @@ func TestPlatformWriteReplayConflictNoOpAndStale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first platform update: %v", err)
 	}
-	if first.State != OperationApplied || first.RequiresRestart || first.DesiredRevision != 2 || !reflect.DeepEqual(first.ChangedFields, []string{"kafka_brokers"}) {
+	if first.State != OperationAccepted || first.RequiresRestart || first.DesiredRevision != 2 || !reflect.DeepEqual(first.ChangedFields, []string{"kafka_brokers"}) {
 		t.Fatalf("first operation = %+v", first)
 	}
 	if applyCalls != 1 || !reflect.DeepEqual(applied, []string{"10.0.0.1:9092"}) {
@@ -236,7 +236,7 @@ func TestPlatformWriteReplayConflictNoOpAndStale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("idempotent replay: %v", err)
 	}
-	if replay.OperationID != first.OperationID || replay.State != OperationApplied || applyCalls != 1 {
+	if replay.OperationID != first.OperationID || replay.State != OperationAccepted || applyCalls != 1 {
 		t.Fatalf("replay = %+v applyCalls=%d", replay, applyCalls)
 	}
 	if _, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.2"]}`, "platform-key-1", 1)); !errors.Is(err, ErrIdempotencyConflict) {
@@ -261,7 +261,7 @@ func TestPlatformWriteReplayConflictNoOpAndStale(t *testing.T) {
 	if snapshot.Platform.Desired == nil || snapshot.Platform.Applied == nil || !reflect.DeepEqual(snapshot.Platform.Desired.KafkaBrokers, []string{"10.0.0.1:9092"}) {
 		t.Fatalf("platform state = %+v", snapshot.Platform)
 	}
-	if *snapshot.Platform.DesiredRevision != 2 || *snapshot.Platform.AppliedRevision != 2 || snapshot.Platform.ApplyState != ApplyApplied {
+	if *snapshot.Platform.DesiredRevision != 2 || *snapshot.Platform.AppliedRevision != 1 || snapshot.Platform.ApplyState != ApplyAccepted {
 		t.Fatalf("platform revisions/states = %+v", snapshot.Platform)
 	}
 	if snapshot.Platform.UpdatedBy == nil || *snapshot.Platform.UpdatedBy != "tester" || snapshot.Platform.Source == nil || *snapshot.Platform.Source != SourceMySQL {

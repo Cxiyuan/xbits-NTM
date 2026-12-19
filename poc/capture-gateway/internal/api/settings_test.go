@@ -824,7 +824,7 @@ func TestSettingsEndToEndWritesPollingAndUninitialized(t *testing.T) {
 	if err := json.Unmarshal(platformResponse.Body.Bytes(), &platformOperation); err != nil {
 		t.Fatalf("decode platform operation: %v", err)
 	}
-	if platformOperation.State != settings.OperationApplied || platformOperation.RequiresRestart || applyCalls != 1 {
+	if platformOperation.State != settings.OperationAccepted || platformOperation.RequiresRestart || applyCalls != 1 {
 		t.Fatalf("platform operation = %+v applyCalls=%d", platformOperation, applyCalls)
 	}
 	afterPlatformResponse := serveSettingsRequest(server, settingsAPIRequest(http.MethodGet, "/v1/settings", ""))

@@ -306,6 +306,12 @@ func (r *racingVerifier) DialContext(ctx context.Context, network, address strin
 
 func (r *racingVerifier) Generation() uint64 { return r.rv.Generation() }
 
+// Subscribe forwards to the real verifier so the producer invalidation
+// callback path is exercised by the generation test.
+func (r *racingVerifier) Subscribe(callback func(uint64)) func() {
+	return r.rv.Subscribe(callback)
+}
+
 func TestEnsureClientGenerationChangeDoesNotDeadlock(t *testing.T) {
 	trustPath := testTrustFile(t)
 	settingsPath := filepath.Join(filepath.Dir(trustPath), "platform-ip")

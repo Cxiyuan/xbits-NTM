@@ -486,3 +486,35 @@ func TestProbeRateLimitChecksBeforeNetwork(t *testing.T) {
 		t.Fatalf("rate-limited probes reached the network %d times, want 1", networkCalls)
 	}
 }
+
+func TestStatusBoundReportsSettingsDirError(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	dir := t.TempDir()
+	missingSettings := filepath.Join(dir, "missing", "platform-ip")
+	service, err := NewService(Options{
+		TrustPath:      filepath.Join(dir, "trust.json"),
+		IntentPath:     filepath.Join(dir, "apply.json"),
+		SettingsIPPath: missingSettings,
+		StatePath:      filepath.Join(dir, "state"),
+		LastApplyPath:  filepath.Join(dir, "last-apply.json"),
+		Probe:          func(context.Context, string, int) (*x509.Certificate, error) { return cert, nil },
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+	trust, err := platform.New(testPlatformIP, cert, now, "operator")
+	if err != nil {
+		t.Fatalf("trust: %v", err)
+	}
+	if err := platform.WriteAtomic(service.trustPath, trust, platform.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write trust: %v", err)
+	}
+	status := service.Status()
+	if !status.Bound {
+		t.Fatal("trust was not bound")
+	}
+	if status.LastError == "" {
+		t.Fatal("bound status lost the settings directory error")
+	}
+}

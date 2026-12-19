@@ -276,6 +276,9 @@ func (s *Service) Status() Status {
 		Actor:        trust.Actor,
 		ProbePort:    s.probePort,
 	}
+	if s.settingsDirErr != nil {
+		status.LastError = s.settingsDirErr.Error()
+	}
 	status.ApplyOutcome = applyOutcome
 	status.ApplyReason = applyReason
 	status.ApplyAt = applyAt
