@@ -868,6 +868,28 @@ func fileCtimeNanos(t *testing.T, path string) int64 {
 	return st.Ctim.Sec*1e9 + st.Ctim.Nsec
 }
 
+// rewriteAuditGenerationInPlace overwrites one generation with the same bytes
+// through the same path, which keeps the inode and the size and is exactly the
+// mutation the full-generation digest must catch.
+func rewriteAuditGenerationInPlace(t *testing.T, path string, raw []byte) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestAuditTailCacheDetectsSealedGenerationCtimeOnlyRewrite covers the narrowest
 // sealed-generation mutation: an in-place rewrite that keeps the same inode,
 // size and mtime, and then restores the directory mtime so the directory
@@ -891,22 +913,24 @@ func TestAuditTailCacheDetectsSealedGenerationCtimeOnlyRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	beforeCtime := fileCtimeNanos(t, target)
-	time.Sleep(2 * time.Millisecond)
-	// In-place rewrite: same path, same inode, byte-identical payload.
-	f, err := os.OpenFile(target, os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		t.Fatal(err)
+	// Re-apply the byte-identical in-place rewrite until the generation ctime
+	// actually moves, instead of assuming a fixed settle delay: a filesystem
+	// with a coarse ctime clock then costs a bounded number of polls rather
+	// than a false failure, while a ctime that never moves still fails loudly.
+	const pollAttempts, pollInterval = 50, 5 * time.Millisecond
+	moved := false
+	for attempt := 0; attempt < pollAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(pollInterval)
+		}
+		rewriteAuditGenerationInPlace(t, target, raw)
+		if fileCtimeNanos(t, target) != beforeCtime {
+			moved = true
+			break
+		}
 	}
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		t.Fatal(err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
+	if !moved {
+		t.Fatalf("sealed-generation ctime stayed at %d after %d in-place rewrites over %v; the case would not exercise ctime", beforeCtime, pollAttempts, time.Duration(pollAttempts-1)*pollInterval)
 	}
 	// Restore the mtimes the tail cache saw, for the generation and for the
 	// directory, so ctime is the only identity component that still differs.
@@ -928,9 +952,6 @@ func TestAuditTailCacheDetectsSealedGenerationCtimeOnlyRewrite(t *testing.T) {
 	}
 	if !after.ModTime().Equal(fileInfo.ModTime()) {
 		t.Fatalf("mtime was not restored: %v -> %v", fileInfo.ModTime(), after.ModTime())
-	}
-	if got := fileCtimeNanos(t, target); got == beforeCtime {
-		t.Fatalf("ctime did not change (%d); the case would not exercise ctime", got)
 	}
 	assertGenerationSetChanged(t, l, path)
 }

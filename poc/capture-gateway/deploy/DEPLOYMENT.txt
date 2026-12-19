@@ -915,7 +915,8 @@ chmod, chown or utimensat a sealed `probe-identity-audit.jsonl.N` generation or
 rewrite one in place: the full-generation digest covers ctime, so any of those
 changes makes the stored digest stale and the next directory-identity change
 fails closed with `audit: generation_set_changed`. After that error every
-Append fails closed; recover by restarting the service, or by running
+Append fails closed until the service restarts or another writer re-derives the
+tail; recover by restarting the service, or by running
 `probe-enroll audit-repair --dir /var/lib/xbits-ntm/control` first to confirm
 the preserved generation set still validates and then restarting. At the
 deployment retention threshold, back up the whole set and restore the whole set
