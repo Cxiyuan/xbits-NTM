@@ -514,8 +514,6 @@ func mkSettingsDir(t *testing.T) string {
 	return settings
 }
 
-func dirFor(t *testing.T) string { return t.TempDir() }
-
 func TestSaveSettingsIPWritesSingleDocument(t *testing.T) {
 	now := time.Now().UTC()
 	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
