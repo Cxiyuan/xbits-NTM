@@ -155,8 +155,15 @@ jobs:
           set -euo pipefail
           sudo groupadd -f xbits-sideband
           sudo groupadd -f xbits-platform-trust
+          TMPFILES="${GITHUB_WORKSPACE}/poc/capture-gateway/deploy/tmpfiles.d/xbits-platform-trust.conf"
+          if [ ! -f "$TMPFILES" ]; then
+            echo "tmpfiles file missing: $TMPFILES" >&2
+            pwd >&2
+            ls -la "${GITHUB_WORKSPACE}/poc/capture-gateway/deploy/tmpfiles.d" >&2 || true
+            exit 1
+          fi
           if command -v systemd-tmpfiles >/dev/null 2>&1; then
-            sudo systemd-tmpfiles --create "$PWD/poc/capture-gateway/deploy/tmpfiles.d/xbits-platform-trust.conf"
+            sudo systemd-tmpfiles --create "$TMPFILES"
           else
             sudo install -d -o 0 -g 0 -m 0755 /var/lib/xbits-ntm
             sudo install -d -o 0 -g xbits-sideband -m 0750 /etc/xbits-ntm/platform-trust
