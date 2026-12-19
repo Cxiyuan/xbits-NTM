@@ -620,3 +620,130 @@ func TestResultAuditPendingIsPersistedAndRetried(t *testing.T) {
 		t.Fatalf("pending audit was not retried: %+v", events)
 	}
 }
+
+func TestClearedDocumentSurvivesStartupAndIsNotBackfilled(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	if err := service.SaveSettingsIP(context.Background(), "operator", ""); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if err := service.SyncSettingsIP("ignored"); err != nil {
+		t.Fatalf("sync cleared: %v", err)
+	}
+	document, err := platform.ReadSettingsIPDocument(service.settingsIPPath)
+	if err != nil || document.State != "cleared" {
+		t.Fatalf("cleared document after sync = %+v err=%v", document, err)
+	}
+	if _, backfill := service.BackfillNeeded(""); backfill {
+		t.Fatal("cleared document must never be backfilled")
+	}
+}
+
+func TestCorruptDocumentKeptAndFailsClosed(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	if err := os.WriteFile(service.settingsIPPath, []byte("not-json"), 0o640); err != nil {
+		t.Fatalf("write corrupt: %v", err)
+	}
+	if err := service.SyncSettingsIP("ignored"); err == nil {
+		t.Fatal("corrupt document synced successfully")
+	}
+	if _, err := os.Stat(service.settingsIPPath); err != nil {
+		t.Fatalf("corrupt document was removed: %v", err)
+	}
+	status := service.Status()
+	if status.LastError == "" {
+		t.Fatal("corrupt document did not surface LastError")
+	}
+}
+
+func TestNewSaveDoesNotOverwriteUnclearedPendingAudit(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	failResult := true
+	service, _ := NewService(Options{
+		TrustPath:      filepath.Join(t.TempDir(), "trust.json"),
+		IntentPath:     filepath.Join(t.TempDir(), "apply.json"),
+		SettingsIPPath: filepath.Join(mkSettingsDir(t), "platform-ip"),
+		LastApplyPath:  filepath.Join(t.TempDir(), "last-apply.json"),
+		Probe:          func(context.Context, string, int) (*x509.Certificate, error) { return cert, nil },
+		Auditor: func(event AuditEvent) error {
+			if event.Outcome == "succeeded" && failResult {
+				return errors.New("ledger down")
+			}
+			return nil
+		},
+	})
+	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); !errors.Is(err, ErrSettingsIPAuditPending) {
+		t.Fatalf("first save error = %v", err)
+	}
+	before, _ := os.ReadFile(service.settingsIPPath)
+	if err := service.SaveSettingsIP(context.Background(), "operator", "172.16.196.78"); err == nil {
+		t.Fatal("second save overwrote an uncleared pending audit")
+	}
+	after, _ := os.ReadFile(service.settingsIPPath)
+	if string(after) != string(before) {
+		t.Fatal("failed retry still changed the document")
+	}
+}
+
+func TestPendingAuditWithAuditedAtIsNotAppendedTwice(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	var events []AuditEvent
+	service, _ := NewService(Options{
+		TrustPath:      filepath.Join(t.TempDir(), "trust.json"),
+		IntentPath:     filepath.Join(t.TempDir(), "apply.json"),
+		SettingsIPPath: filepath.Join(mkSettingsDir(t), "platform-ip"),
+		LastApplyPath:  filepath.Join(t.TempDir(), "last-apply.json"),
+		Probe:          func(context.Context, string, int) (*x509.Certificate, error) { return cert, nil },
+		Auditor:        func(event AuditEvent) error { events = append(events, event); return nil },
+	})
+	auditedAt := now
+	document := platform.SettingsIPDocument{
+		State: "set", IP: testPlatformIP, UpdatedAt: now, UpdatedBy: "operator",
+		PendingResultAudit: &platform.PendingResultAudit{Seq: "seq-1", OldIP: "", NewIP: testPlatformIP, Actor: "operator", Requested: now, AuditedAt: &auditedAt},
+	}
+	if err := service.writeDocument(document); err != nil {
+		t.Fatalf("write document: %v", err)
+	}
+	if err := service.retryPendingResultAudit(); err != nil {
+		t.Fatalf("retry pending: %v", err)
+	}
+	for _, event := range events {
+		if event.Details["seq"] == "seq-1" {
+			t.Fatalf("already-audited pending seq was appended again: %+v", events)
+		}
+	}
+}
+
+func TestLegacyKeyAuditRetriesUntilRecorded(t *testing.T) {
+	fail := true
+	audits := 0
+	service, _ := NewService(Options{
+		TrustPath:      filepath.Join(t.TempDir(), "trust.json"),
+		IntentPath:     filepath.Join(t.TempDir(), "apply.json"),
+		SettingsIPPath: filepath.Join(mkSettingsDir(t), "platform-ip"),
+		LastApplyPath:  filepath.Join(t.TempDir(), "last-apply.json"),
+		Auditor: func(AuditEvent) error {
+			if fail {
+				return errors.New("ledger down")
+			}
+			audits++
+			return nil
+		},
+	})
+	service.RecordLegacyKeyIgnored(context.Background())
+	service.RecordLegacyKeyIgnored(context.Background())
+	if audits != 0 {
+		t.Fatalf("failed legacy audit counted as recorded")
+	}
+	fail = false
+	service.RecordLegacyKeyIgnored(context.Background())
+	service.RecordLegacyKeyIgnored(context.Background())
+	if audits != 1 {
+		t.Fatalf("legacy audit calls = %d, want 1", audits)
+	}
+}

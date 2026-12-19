@@ -460,30 +460,43 @@ func initializePlatformSettingsIP(ctx context.Context, logger *slog.Logger, sett
 	// Keep the settings store readable; platform_ip itself is a pure setting
 	// outside the desired/applied state machine.
 	if _, err := settingsService.Snapshot(ctx); err != nil {
-		logger.Error("settings store is unreadable; platform egress and probe are disabled", "error", err)
-		trustService.DisableSettingsIP()
+		// Never delete the authoritative saved-IP document on a store failure.
+		logger.Error("settings store is unreadable; platform_ip is unchanged and egress fails closed", "error", err)
 		return
 	}
-	saved := trustService.Status().SettingsPlatformIP
-	if saved != "" {
-		if err := trustService.SyncSettingsIP(saved); err != nil {
-			logger.Error("saved platform_ip is invalid; platform egress and probe are disabled", "error", err)
-			trustService.DisableSettingsIP()
+	status := trustService.Status()
+	switch status.SettingsPlatformIPState {
+	case "set":
+		if err := trustService.SyncSettingsIP(status.SettingsPlatformIP); err != nil {
+			// Keep the corrupt document for inspection; the verifier fails closed.
+			logger.Error("saved platform_ip document is invalid; egress fails closed", "error", err)
 		}
 		return
-	}
-	if trustIP, backfill := trustService.BackfillNeeded(""); backfill {
-		if err := trustService.SaveSettingsIP(ctx, "system-backfill", trustIP); err != nil {
-			logger.Error("platform settings backfill failed; egress stays fail-closed", "error", err)
-			trustService.DisableSettingsIP()
+	case "cleared":
+		// Explicit clear is never deleted or backfilled.
+		return
+	case "unset":
+		// Missing/unset fails closed; backfill only through an explicit one-time
+		// operator switch and never for cleared/corrupt documents.
+		if os.Getenv("XBITS_PLATFORM_TRUST_BACKFILL") != "1" {
 			return
 		}
-		if auditErr := trustService.RecordBackfill("system-backfill", trustIP); auditErr != nil {
-			logger.Error("platform settings backfill audit failed", "error", auditErr)
+		if trustIP, backfill := trustService.BackfillNeeded(""); backfill {
+			if err := trustService.SaveSettingsIP(ctx, "system-backfill", trustIP); err != nil {
+				logger.Error("platform settings backfill failed; egress stays fail-closed", "error", err)
+				return
+			}
+			if auditErr := trustService.RecordBackfill("system-backfill", trustIP); auditErr != nil {
+				logger.Error("platform settings backfill audit failed", "error", auditErr)
+			}
+		}
+		return
+	default:
+		if status.LastError != "" {
+			logger.Error("saved platform_ip document is unreadable; keeping it and failing closed", "error", status.LastError)
 		}
 		return
 	}
-	trustService.DisableSettingsIP()
 }
 
 // platformTrustStatus maps the shared trust view onto the read-only settings

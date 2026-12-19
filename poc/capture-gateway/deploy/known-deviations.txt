@@ -426,10 +426,13 @@ block below, so an endpoint can only be exempted by listing it here.
   root will install it. Group isolation narrows the exposure from every
   data-plane process to the single gateway process; eliminating it needs
   per-request signing, which is not implemented in this round.
-- **Settings IP projection**: `/var/lib/xbits-ntm/platform-trust-settings/platform-ip`
-  is a fail-closed switch for the verifier, not an independent trust authority.
-  A missing/empty/mismatched value blocks egress; only trust.json plus the
-  root-owned apply path authorise a certificate.
+- **Saved settings platform_ip (single document)**:
+  `/var/lib/xbits-ntm/platform-trust-settings/platform-ip` is the only source of
+  the saved value and is the same file the verifier reads. It carries
+  unset/set/cleared, updated_at/by and pending_result_audit. Missing=unset,
+  cleared is explicit, malformed is fail-closed and kept. A result audit that
+  cannot be recorded is retried from the same document; the API returns 200
+  warning audit_result_pending, never APPLIED/effective.
 - **Last-apply result**: root writes last-apply.json (0640 root:xbits-sideband,
   atomic) after every attempt; the gateway appends
   platform_trust_apply_result. A result-write failure never rolls back a

@@ -827,7 +827,9 @@ omits them.
       /etc/xbits-ntm/platform-trust; install -d -o 0 -g xbits-platform-trust -m 2770
       /var/lib/xbits-ntm/platform-trust; install -d -o 1000 -g xbits-sideband -m 0750
       /var/lib/xbits-ntm/platform-trust-settings). Startup validates and fails
-      closed if these are missing or have the wrong owner/mode.
+      closed if these are missing or have the wrong owner/mode; it never deletes
+      a saved-IP document. A missing document means unset, an explicit clear
+      stays state=cleared, and a malformed document is kept and fails closed.
    1. Install ownership and modes (tmpfiles.d/xbits-platform-trust.conf):
         d /etc/xbits-ntm/platform-trust 0750 root xbits-sideband -
         d /var/lib/xbits-ntm/platform-trust 2770 root xbits-platform-trust -
@@ -890,19 +892,26 @@ omits them.
       whose settings have no platform_ip. Confirm the group
       xbits-platform-trust exists with an empty /etc/group member list and that
       only capture-gateway lists it in SupplementaryGroups.
-   2. Start capture-gateway. Verify one backfill:
+   2. Start capture-gateway. The saved-IP document is the only source of truth;
+      restart reads it and never copies trust into it. Backfill happens only
+      when the operator explicitly sets XBITS_PLATFORM_TRUST_BACKFILL=1 and the
+      document state is unset; cleared/corrupt documents are never backfilled.
         journalctl -u capture-gateway | grep platform_trust_backfill
         journalctl -u capture-gateway | grep platform_trust_ip_saved
-        cat /var/lib/xbits-ntm/platform-trust-settings/platform-ip
-      The saved settings.platform_ip must equal the existing trust IP, the audit
-      must name source=trust, and a restart must NOT repeat the backfill
-      (state=set).
+        cat /var/lib/xbits-ntm/platform-trust-settings/platform-ip   # JSON state
+      pending_result_audit inside that document is retried at startup and on the
+      next save; an audit failure after save returns 200 warning
+      audit_result_pending and does not mean APPLIED/effective.
    3. Explicit clear: save an empty platform_ip in settings (admin password
-      confirmation), then verify:
-        cat /var/lib/xbits-ntm/platform-trust-settings/platform-ip   # absent
-        tail -1 /var/lib/xbits-ntm/platform-trust/last-apply.json   # revoked
-      Restart capture-gateway: the value must stay cleared and must not be
-      backfilled from the still-readable old trust record.
+      confirmation), then verify the same document remains with
+      {"state":"cleared"} (never delete it):
+        cat /var/lib/xbits-ntm/platform-trust-settings/platform-ip
+        tail -1 /var/lib/xbits-ntm/platform-trust/last-apply.json
+      Restart capture-gateway: the value stays cleared and is not backfilled
+      from the still-readable old trust record. A legacy platform_ip key in old
+      MySQL rows is stripped before parsing and audited as
+      platform_trust_ip_legacy_key_ignored; a failed legacy audit is retried on
+      a later settings read and never makes the store unreadable.
    4. Save a new IP and bind a new certificate; verify the old IP is no longer
       accepted by the probe and the old trust is revoked before the new record
       is installed. Repeat once with the same values and the same Idempotency-Key

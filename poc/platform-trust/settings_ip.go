@@ -27,6 +27,9 @@ type PendingResultAudit struct {
 	NewIP     string    `json:"new_ip"`
 	Actor     string    `json:"actor"`
 	Requested time.Time `json:"requested_at"`
+	// AuditedAt is set once the result event has been appended; a retry then
+	// only clears the marker and never appends the same seq again.
+	AuditedAt *time.Time `json:"audited_at,omitempty"`
 }
 
 // SettingsIPDocument is the on-disk saved-platform-IP state.

@@ -215,12 +215,10 @@ func writePlatformTrustError(writer http.ResponseWriter, request *http.Request, 
 		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_intent_rejected", "the binding intent could not be written")
 	case errors.Is(err, platformtrust.ErrInvalidPlatformIP):
 		writeError(writer, request, requestID, http.StatusUnprocessableEntity, "invalid_platform_ip", "platform_ip must be a routable IPv4 or IPv6 literal")
-	case errors.Is(err, platformtrust.ErrSettingsIPAudit):
-		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_audit_unavailable", "the console audit ledger is unavailable; the action was refused")
 	case errors.Is(err, platformtrust.ErrSettingsIPStorage):
 		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_storage_unavailable", "settings platform_ip state could not be persisted; the previous value is unchanged")
 	case errors.Is(err, platformtrust.ErrSettingsIPAudit):
-		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_audit_unavailable", "platform_ip was not changed: the audit ledger is unavailable and the previous value was restored")
+		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_audit_unavailable", "platform_ip was not changed: the intent audit could not be recorded")
 	default:
 		writeError(writer, request, requestID, http.StatusServiceUnavailable, "platform_trust_unavailable", "platform trust operation failed")
 	}

@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -113,9 +112,21 @@ func (s *Service) noteLegacyPlatformKey(ctx context.Context, state storeState) {
 	if !ok {
 		return
 	}
-	if bytes.Contains(record.DesiredJSON, []byte(`"platform_ip"`)) || bytes.Contains(record.AppliedJSON, []byte(`"platform_ip"`)) {
+	if hasPlatformIPKey(record.DesiredJSON) || hasPlatformIPKey(record.AppliedJSON) {
 		s.currentRuntime().PlatformLegacyKeyIgnored(ctx)
 	}
+}
+
+func hasPlatformIPKey(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return false
+	}
+	_, exists := object["platform_ip"]
+	return exists
 }
 
 func (s *Service) timestamp() time.Time {

@@ -247,7 +247,7 @@ settingsDirReady:
 		pending:        make(map[string]observation),
 		lastProbeBy:    make(map[string]time.Time),
 	}
-	go service.retryPendingResultAudit()
+	_ = service.retryPendingResultAudit()
 	return service, nil
 }
 
@@ -266,6 +266,8 @@ func (s *Service) Status() Status {
 			status.SettingsPlatformIPUpdatedBy = document.UpdatedBy
 		}
 		status.SettingsPlatformIPAuditPending = document.PendingResultAudit != nil
+	} else if s.settingsDirErr == nil {
+		status.LastError = err.Error()
 	}
 	if result, ok := s.applyResult(); ok {
 		status.ApplyOutcome = result.Outcome
@@ -356,8 +358,14 @@ const (
 
 func writeFileSyncAtomic(path string, data []byte, mode os.FileMode) error {
 	temp := path + ".tmp"
-	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	_ = os.Remove(temp)
+	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, mode)
 	if err != nil {
+		return err
+	}
+	if err := file.Chown(os.Geteuid(), os.Getegid()); err != nil {
+		_ = file.Close()
+		_ = os.Remove(temp)
 		return err
 	}
 	if _, err := file.Write(data); err != nil {
@@ -453,17 +461,27 @@ func (s *Service) RecordBackfill(actor, platformIP string) error {
 
 func newAuditSeq() string { return fmt.Sprintf("ip-%d", time.Now().UnixNano()) }
 
-func (s *Service) retryPendingResultAudit() {
+func (s *Service) retryPendingResultAudit() error {
 	document, err := s.readDocument()
-	if err != nil || document.PendingResultAudit == nil {
-		return
+	if err != nil {
+		return err
+	}
+	if document.PendingResultAudit == nil {
+		return nil
 	}
 	pending := document.PendingResultAudit
-	if err := s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: pending.Actor, Details: map[string]any{"old_platform_ip": pending.OldIP, "new_platform_ip": pending.NewIP, "seq": pending.Seq, "retry": true}}); err != nil {
-		return
+	if pending.AuditedAt == nil {
+		if err := s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: pending.Actor, Details: map[string]any{"old_platform_ip": pending.OldIP, "new_platform_ip": pending.NewIP, "seq": pending.Seq, "retry": true}}); err != nil {
+			return err
+		}
+		now := s.now().UTC()
+		pending.AuditedAt = &now
+		if err := s.writeDocument(document); err != nil {
+			return err
+		}
 	}
 	document.PendingResultAudit = nil
-	_ = s.writeDocument(document)
+	return s.writeDocument(document)
 }
 
 // SaveSettingsIP is the single writer. Intent audit first; then one atomic
@@ -482,7 +500,9 @@ func (s *Service) SaveSettingsIP(_ context.Context, actor, platformIP string) er
 			return fmt.Errorf("%w: %v", ErrInvalidPlatformIP, normalizeErr)
 		}
 	}
-	s.retryPendingResultAudit()
+	if err := s.retryPendingResultAudit(); err != nil {
+		return fmt.Errorf("%w: previous pending result audit could not be cleared: %v", ErrSettingsIPAudit, err)
+	}
 	document, err := s.readDocument()
 	if err != nil {
 		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_read_failed", Actor: actor})
@@ -510,6 +530,11 @@ func (s *Service) SaveSettingsIP(_ context.Context, actor, platformIP string) er
 	if err := s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized, "seq": seq}}); err != nil {
 		return fmt.Errorf("%w: result audit pending for %s", ErrSettingsIPAuditPending, seq)
 	}
+	auditedAt := now
+	next.PendingResultAudit.AuditedAt = &auditedAt
+	if err := s.writeDocument(next); err != nil {
+		return fmt.Errorf("%w: result audit recorded but pending marker could not be updated", ErrSettingsIPAuditPending)
+	}
 	next.PendingResultAudit = nil
 	if err := s.writeDocument(next); err != nil {
 		return fmt.Errorf("%w: result audit recorded but pending marker could not be cleared", ErrSettingsIPAuditPending)
@@ -524,9 +549,13 @@ func (s *Service) RecordLegacyKeyIgnored(_ context.Context) {
 		s.mu.Unlock()
 		return
 	}
+	s.mu.Unlock()
+	if err := s.audit(AuditEvent{Action: "platform_trust_ip_legacy_key_ignored", Outcome: "succeeded", Actor: "system", Details: map[string]any{"source": "stored-settings"}}); err != nil {
+		return
+	}
+	s.mu.Lock()
 	s.legacyKeyAudited = true
 	s.mu.Unlock()
-	_ = s.audit(AuditEvent{Action: "platform_trust_ip_legacy_key_ignored", Outcome: "succeeded", Actor: "system", Details: map[string]any{"source": "stored-settings"}})
 }
 
 // Probe captures the platform certificate on the isolated probe connection.

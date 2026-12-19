@@ -2182,7 +2182,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Only platform_ip changed (or brokers already equal the saved target): the value was saved and the read-back document is returned. No operation is created, applied_revision is unchanged, and If-Match is not consumed for the separate saved value. */
+            /** @description Only platform_ip changed (or brokers already equal the saved target): the value was saved and the read-back document is returned. No operation is created, applied_revision is unchanged, and If-Match is not consumed for the separate saved value. If the value is saved but the result audit cannot be recorded, the same 200 readback is returned with warning code audit_result_pending (field saved_platform_ip_audit_pending=true); it never means APPLIED. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2201,7 +2201,15 @@ export interface operations {
                     "application/json": components["schemas"]["SettingsApplyOperation"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            /** @description Malformed JSON, a mixed body containing platform_ip plus other properties, duplicate platform_ip keys, platform_ip=null, or a platform_ip that is not a string. platform_ip must be sent alone; mixed/duplicate/null are rejected with no write. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             /** @description CSRF failure (CSRF_INVALID) or missing settings:write (settings_write_forbidden). */
             403: {
