@@ -193,18 +193,14 @@ func ParsePlatformInput(body []byte) (ParsedInput, *InputError) {
 	if shapeErr != nil {
 		return ParsedInput{}, shapeErr
 	}
-	if len(object) < 1 || len(object) > 2 {
-		return ParsedInput{}, invalidRequest("platform settings must contain kafka_brokers and optionally platform_ip")
+	if len(object) != 1 {
+		return ParsedInput{}, invalidRequest("revisioned platform settings may only contain kafka_brokers; platform_ip is saved separately")
 	}
 	rawBrokers, exists := object["kafka_brokers"]
 	if !exists {
 		return ParsedInput{}, invalidRequest("kafka_brokers is required")
 	}
-	for key := range object {
-		if key != "kafka_brokers" && key != "platform_ip" {
-			return ParsedInput{}, invalidRequest("platform settings may only contain kafka_brokers and platform_ip")
-		}
-	}
+
 	brokers, shapeErr := decodeStringArray(rawBrokers, "kafka_brokers")
 	if shapeErr != nil {
 		return ParsedInput{}, shapeErr
