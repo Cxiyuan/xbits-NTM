@@ -811,9 +811,11 @@ paths:
         default port 9092 and the stored/returned form is normalized. Schemes,
         credentials/userinfo, paths, queries, fragments, IPv6 zone IDs, invalid
         ports, and duplicate normalized endpoints are rejected. The write is
-        hot-applied to the Kafka connector after validation. A failed connector
-        update leaves the previously applied target effective, records FAILED,
-        and retains desired for an explicit retry. kafka_brokers is stored as
+        stored as the desired target and recorded ACCEPTED, not APPLIED: the
+        capture gateway has no Kafka client and the connector does not read
+        settings, so a connector configuration update is still required (item
+        296). A failed connector update leaves the previously applied target
+        effective, records FAILED, and retains desired for an explicit retry. kafka_brokers is stored as
         ACCEPTED, not APPLIED: the capture gateway does not own a Kafka client
         and the connector does not read settings, so a connector configuration
         update is still required (item 296). platform_ip remains applied through

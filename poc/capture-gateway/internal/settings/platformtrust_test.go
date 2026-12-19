@@ -116,7 +116,7 @@ func TestPlatformIPValidationAndPreserveOnOmit(t *testing.T) {
 	}
 }
 
-func TestPlatformIPApplyFailureHasNoSideEffects(t *testing.T) {
+func TestPlatformIPExternalFailureAfterCommit(t *testing.T) {
 	failIP := true
 	ipCalls := 0
 	brokerCalls := 0
@@ -139,38 +139,85 @@ func TestPlatformIPApplyFailureHasNoSideEffects(t *testing.T) {
 		t.Fatalf("snapshot: %v", err)
 	}
 	beforeRevision := *before.Platform.DesiredRevision
-	if _, err := service.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.1"],"platform_ip":"172.16.196.77"}`, "ip-fail-1", beforeRevision)); err == nil {
-		t.Fatal("IP callback failure did not fail the update")
+	beforeApplied := *before.Platform.AppliedRevision
+	failed, err := service.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.1"],"platform_ip":"172.16.196.77"}`, "ip-fail-1", beforeRevision))
+	if err != nil {
+		t.Fatalf("external failure must return a FAILED operation, not an error: %v", err)
+	}
+	if failed.State != OperationFailed {
+		t.Fatalf("external failure operation state = %s", failed.State)
 	}
 	afterFailure, err := service.Snapshot(ctx)
 	if err != nil {
 		t.Fatalf("snapshot after failure: %v", err)
 	}
-	if *afterFailure.Platform.DesiredRevision != beforeRevision {
-		t.Fatalf("desired revision advanced on failed IP apply: %d -> %d", beforeRevision, *afterFailure.Platform.DesiredRevision)
+	if *afterFailure.Platform.DesiredRevision != beforeRevision+1 {
+		t.Fatalf("committed settings desired revision = %d, want %d", *afterFailure.Platform.DesiredRevision, beforeRevision+1)
 	}
-	if afterFailure.Platform.Desired != nil && afterFailure.Platform.Desired.PlatformIP != "" {
-		t.Fatalf("failed IP apply persisted platform_ip: %+v", afterFailure.Platform.Desired)
+	if *afterFailure.Platform.AppliedRevision != beforeApplied {
+		t.Fatalf("applied revision advanced after external failure: %d -> %d", beforeApplied, *afterFailure.Platform.AppliedRevision)
 	}
-	if brokerCalls != 0 {
-		t.Fatalf("broker apply ran %d times after IP apply failure", brokerCalls)
+	if afterFailure.Platform.Desired == nil || afterFailure.Platform.Desired.PlatformIP != "172.16.196.77" {
+		t.Fatalf("committed desired platform_ip missing: %+v", afterFailure.Platform.Desired)
 	}
-	failIP = false
-	op, err := service.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.1"],"platform_ip":"172.16.196.77"}`, "ip-ok-2", beforeRevision))
-	if err != nil {
-		t.Fatalf("successful IP update: %v", err)
+	if afterFailure.Platform.Applied != nil && afterFailure.Platform.Applied.PlatformIP == "172.16.196.77" {
+		t.Fatalf("failed external apply leaked into applied: %+v", afterFailure.Platform.Applied)
 	}
-	if op.State != OperationAccepted {
-		t.Fatalf("operation state = %s", op.State)
-	}
-	afterSuccess, err := service.Snapshot(ctx)
-	if err != nil {
-		t.Fatalf("snapshot after success: %v", err)
-	}
-	if *afterSuccess.Platform.DesiredRevision != beforeRevision+1 || afterSuccess.Platform.Desired == nil || afterSuccess.Platform.Desired.PlatformIP != "172.16.196.77" {
-		t.Fatalf("successful update did not persist revision/IP: %+v", afterSuccess.Platform)
-	}
-	if ipCalls != 2 || brokerCalls != 1 {
+	if ipCalls != 1 || brokerCalls != 1 {
 		t.Fatalf("call counts ip=%d broker=%d", ipCalls, brokerCalls)
+	}
+
+}
+
+type failingCommitRepository struct {
+	*memoryRepository
+}
+
+func (r *failingCommitRepository) Update(ctx context.Context, fn func(Tx) error) error {
+	candidate := cloneMemoryState(r.memoryRepository.state)
+	if err := fn(&memoryTx{state: &candidate, writable: true}); err != nil {
+		return err
+	}
+	// Simulate a failed final commit: the callback ran, but nothing persisted
+	// and the external effect must not have run before this point.
+	return ErrStoreUnavailable
+}
+
+func TestPlatformIPCommitFailureDoesNotRunExternalEffect(t *testing.T) {
+	ctx := context.Background()
+	seed := settingsTestSeed(nil)
+	repository := NewMemoryRepository()
+	if err := repository.MigrateAndSeed(ctx, seed); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	ipCalls := 0
+	brokerCalls := 0
+	service := NewService(&failingCommitRepository{memoryRepository: repository}, seed, Hooks{
+		ApplyPlatformFunc: func(context.Context, []string) error {
+			brokerCalls++
+			return nil
+		},
+		PlatformIPChangedFunc: func(context.Context, Principal, string, string) error {
+			ipCalls++
+			return nil
+		},
+	}, nil)
+	service.now = func() time.Time { return settingsTestNow }
+	before, err := service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if _, err := service.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.1"],"platform_ip":"172.16.196.77"}`, "commit-fail-1", *before.Platform.DesiredRevision)); !errors.Is(err, ErrStoreUnavailable) {
+		t.Fatalf("commit failure error = %v", err)
+	}
+	if ipCalls != 0 || brokerCalls != 0 {
+		t.Fatalf("external effects ran before commit: ip=%d broker=%d", ipCalls, brokerCalls)
+	}
+	after, err := service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot after: %v", err)
+	}
+	if *after.Platform.DesiredRevision != *before.Platform.DesiredRevision {
+		t.Fatalf("commit failure advanced revision")
 	}
 }
