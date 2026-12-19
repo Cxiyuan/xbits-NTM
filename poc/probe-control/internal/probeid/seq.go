@@ -1,7 +1,10 @@
 package probeid
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"sync"
@@ -12,6 +15,13 @@ const (
 	SchemaRequestSeq = "xbits.probe-control.request-seq.v1"
 	MaxSeqReceipts   = 256
 	SeqReceiptTTL    = 24 * time.Hour
+
+	// SeqRequestTimeout is the frozen upper bound for handling one control
+	// request. The in-flight lease is that timeout plus a fixed safety margin;
+	// a lease longer than this would let a crashed request block a key forever.
+	SeqRequestTimeout = 20 * time.Second
+	SeqLeaseMargin    = 10 * time.Second
+	SeqLeaseDuration  = SeqRequestTimeout + SeqLeaseMargin
 )
 
 const (
@@ -21,12 +31,17 @@ const (
 	CommitUnknown     = "unknown"
 )
 
+// seqReceipt is both a completed result and the durable in-progress record.
+// The owner/started_at pair is the only liveness lease: an in-flight entry is
+// live only in the same process and only until started_at+SeqLeaseDuration.
 type seqReceipt struct {
 	KeyID      string `json:"key_id"`
 	Seq        uint64 `json:"seq"`
 	Digest     string `json:"digest"`
-	Receipt    []byte `json:"receipt"`
+	Receipt    []byte `json:"receipt,omitempty"`
 	RecordedAt string `json:"recorded_at"`
+	Owner      string `json:"owner,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
 }
 
 type seqRecord struct {
@@ -35,6 +50,7 @@ type seqRecord struct {
 	ReservedHighWater uint64       `json:"reserved_high_water"`
 	AppliedWatermark  uint64       `json:"applied_watermark"`
 	Receipts          []seqReceipt `json:"receipts,omitempty"`
+	Pending           []seqReceipt `json:"pending,omitempty"`
 	// Legacy single-watermark fields are read for compatibility and rewritten
 	// on the next write.
 	RequestSeq uint64 `json:"request_seq,omitempty"`
@@ -49,11 +65,21 @@ type CommitResult struct {
 	Idempotent     bool
 }
 
-// ResultUnknownError is the client-side outcome when an accepted send cannot
-// be confirmed locally (for example the post-send audit append failed). The
-// operation may have executed; automatic retry is forbidden and only
-// reconciliation is allowed. The server never returns this for an evicted
-// receipt; it returns 409 next_request_seq instead.
+// Reservation is the durable server-side in-flight token returned by Begin.
+// Complete must use the same key, sequence and digest from the same process.
+type Reservation struct {
+	KeyID     string
+	Seq       uint64
+	Digest    string
+	Owner     string
+	StartedAt time.Time
+}
+
+// ResultUnknownError means the request outcome cannot be proven. It is used
+// for a converged crashed in-flight request and for a sequence at or below the
+// applied watermark whose receipt is missing or uncomparable. The operation may
+// have executed; automatic retry is forbidden and only reconciliation is
+// allowed.
 type ResultUnknownError struct {
 	KeyID  string
 	Seq    uint64
@@ -61,7 +87,7 @@ type ResultUnknownError struct {
 }
 
 func (e *ResultUnknownError) Error() string {
-	return "probe_result_unknown: seq <= applied watermark without receipt"
+	return "probe_result_unknown: outcome cannot be proven"
 }
 func (e *ResultUnknownError) Unwrap() error {
 	return &Error{Code: CodeResultUnknown, Field: "request_seq"}
@@ -81,13 +107,18 @@ func (e *CloneConflictError) Unwrap() error {
 	return &Error{Code: CodeCloneConflict, Field: "request_seq"}
 }
 
-// InProgressError means the sequence was reserved but has no applied receipt:
-// the original attempt is still running or crashed before completion. Do not
-// execute it again.
-type InProgressError struct{ NextRequestSeq uint64 }
+// InProgressError is the busy signal: another request for the same
+// (probe_id,key_id) still owns the durable lease. It is returned before any
+// watermark or receipt mutation and maps to 503 plus Retry-After.
+type InProgressError struct {
+	KeyID          string
+	Seq            uint64
+	RetryAfter     time.Duration
+	NextRequestSeq uint64
+}
 
 func (e *InProgressError) Error() string {
-	return "probe_in_progress: request is reserved without an applied receipt"
+	return "probe_in_progress: another request owns this key"
 }
 func (e *InProgressError) Unwrap() error { return &Error{Code: CodeInProgress, Field: "request_seq"} }
 
@@ -96,6 +127,13 @@ type SeqHighWater interface {
 	CurrentState() (uint64, string, error)
 	CheckAndAdvance(seq uint64) error
 	Commit(keyID string, seq uint64, digest string, receipt []byte, now time.Time) (CommitResult, error)
+}
+
+// SeqReserver is the two-phase server API. Commit remains the one-shot helper;
+// Begin covers the window from accepted request through handler completion.
+type SeqReserver interface {
+	Begin(keyID string, seq uint64, digest string, now time.Time) (Reservation, *CommitResult, error)
+	Complete(res Reservation, receipt []byte, now time.Time) (CommitResult, error)
 }
 
 type SeqStoreAPI interface {
@@ -108,21 +146,52 @@ type SeqStore struct {
 	path    string
 	lock    string
 	probeID string
+	owner   string
 	mu      sync.Mutex
 }
 
+var seqProcessOwner = newSeqProcessOwner()
+
+func newSeqProcessOwner() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("pid-%d", os.Getpid())
+	}
+	return fmt.Sprintf("%d-%s", os.Getpid(), hex.EncodeToString(b[:]))
+}
+
+// OpenSeqStore opens a store owned by this process. On open, unresolved
+// entries left by another process (or whose lease expired) are converged to
+// request_outcome_unknown before the store accepts a new sequence.
 func OpenSeqStore(path, probeID string) (*SeqStore, error) {
-	if path == "" || probeID == "" {
+	return OpenSeqStoreWithOwner(path, probeID, seqProcessOwner)
+}
+
+// OpenSeqStoreWithOwner is the restart/test entry point. Passing a different
+// owner converges a previous process's unresolved entry to unknown.
+func OpenSeqStoreWithOwner(path, probeID, owner string) (*SeqStore, error) {
+	if path == "" || probeID == "" || owner == "" {
 		return nil, fail(CodeConfig, "seq")
 	}
 	if err := ensureProtectedDir(dirOf(path)); err != nil {
 		return nil, err
 	}
-	s := &SeqStore{path: path, lock: path + ".lock", probeID: probeID}
+	s := &SeqStore{path: path, lock: path + ".lock", probeID: probeID, owner: owner}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.readNoLock(); err != nil {
+	lock, err := acquireLock(s.lock)
+	if err != nil {
 		return nil, err
+	}
+	defer lock.release()
+	rec, err := s.readLocked()
+	if err != nil {
+		return nil, err
+	}
+	if s.convergeForeignLocked(&rec) {
+		if err := s.writeLocked(rec); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -278,13 +347,170 @@ func (s *SeqStore) CheckAndAdvance(seq uint64) error {
 	return s.writeLocked(rec)
 }
 
-// Commit updates applied_watermark and the receipt in one atomic file write.
-// Same key + seq + digest with a retained receipt returns the exact receipt.
-// A receipt evicted by the 256/24h bound is no longer replayable: the caller
-// gets 409 next_request_seq so it resynchronises instead of executing twice.
-func (s *SeqStore) Commit(keyID string, seq uint64, digest string, receipt []byte, now time.Time) (CommitResult, error) {
-	if keyID == "" || seq == 0 {
+// leaseLive reports whether a persisted in-flight record still belongs to this
+// process and is inside the request-handling lease. Nothing in memory is used.
+func (s *SeqStore) leaseLive(p seqReceipt, now time.Time) bool {
+	if p.Owner == "" || p.StartedAt == "" || p.Owner != s.owner {
+		return false
+	}
+	started, err := parseTimestamp(p.StartedAt)
+	if err != nil || started.After(now) {
+		return false
+	}
+	return now.Sub(started) <= SeqLeaseDuration
+}
+
+func (s *SeqStore) leaseRemaining(p seqReceipt, now time.Time) time.Duration {
+	started, err := parseTimestamp(p.StartedAt)
+	if err != nil || started.After(now) {
+		return SeqLeaseDuration
+	}
+	remaining := SeqLeaseDuration - now.Sub(started)
+	if remaining <= 0 {
+		return time.Second
+	}
+	return remaining
+}
+
+// convergeLocked turns any non-live in-flight entry for keyID (all keys when
+// keyID is empty) into request_outcome_unknown. The applied watermark advances
+// to the converged sequence, so a later same-seq retry is still unknown rather
+// than a retryable 409. It reports whether the record changed.
+// convergeForeignLocked is the restart convergence: only an entry owned by a
+// different process is turned into unknown. An expired entry owned by this
+// process is left for the next Begin, which has the request clock.
+func (s *SeqStore) convergeForeignLocked(rec *seqRecord) bool {
+	changed := false
+	kept := rec.Pending[:0]
+	for _, p := range rec.Pending {
+		if p.Owner == s.owner && p.Owner != "" {
+			kept = append(kept, p)
+			continue
+		}
+		if p.Seq > rec.AppliedWatermark {
+			rec.AppliedWatermark = p.Seq
+		}
+		changed = true
+	}
+	rec.Pending = kept
+	return changed
+}
+
+func (s *SeqStore) convergeLocked(rec *seqRecord, keyID string, now time.Time) bool {
+	changed := false
+	kept := rec.Pending[:0]
+	for _, p := range rec.Pending {
+		if keyID != "" && p.KeyID != keyID {
+			kept = append(kept, p)
+			continue
+		}
+		if s.leaseLive(p, now) {
+			kept = append(kept, p)
+			continue
+		}
+		if p.Seq > rec.AppliedWatermark {
+			rec.AppliedWatermark = p.Seq
+		}
+		changed = true
+	}
+	rec.Pending = kept
+	return changed
+}
+
+func (s *SeqStore) findReceiptLocked(rec *seqRecord, keyID string, seq uint64) (int, int) {
+	match, other := -1, -1
+	for i := range rec.Receipts {
+		if rec.Receipts[i].Seq != seq {
+			continue
+		}
+		if rec.Receipts[i].KeyID == keyID {
+			match = i
+		} else if other < 0 {
+			other = i
+		}
+	}
+	return match, other
+}
+
+func (s *SeqStore) findPendingLocked(rec *seqRecord, keyID string) int {
+	for i := range rec.Pending {
+		if rec.Pending[i].KeyID == keyID {
+			return i
+		}
+	}
+	return -1
+}
+
+// Begin is the durable server-side serialization gate. It only creates the
+// in-flight record after the receipt/watermark decision table says this is a
+// normal request. A live unresolved request for the same key returns busy
+// before any mutation.
+func (s *SeqStore) Begin(keyID string, seq uint64, digest string, now time.Time) (Reservation, *CommitResult, error) {
+	if keyID == "" || seq == 0 || digest == "" {
+		return Reservation{}, nil, fail(CodeSeqReplay, "request_seq")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lock, err := acquireLock(s.lock)
+	if err != nil {
+		return Reservation{}, nil, err
+	}
+	defer lock.release()
+	rec, err := s.readLocked()
+	if err != nil {
+		return Reservation{}, nil, err
+	}
+	rec.Receipts = pruneReceipts(rec.Receipts, now)
+	if s.convergeLocked(&rec, keyID, now) {
+		if err := s.writeLocked(rec); err != nil {
+			return Reservation{}, nil, err
+		}
+	}
+	if idx := s.findPendingLocked(&rec, keyID); idx >= 0 {
+		p := rec.Pending[idx]
+		return Reservation{}, nil, &InProgressError{
+			KeyID: keyID, Seq: p.Seq, RetryAfter: s.leaseRemaining(p, now),
+		}
+	}
+	if match, other := s.findReceiptLocked(&rec, keyID, seq); match >= 0 {
+		if rec.Receipts[match].Digest != digest {
+			return Reservation{}, nil, &CloneConflictError{KeyID: keyID, Seq: seq}
+		}
+		return Reservation{}, &CommitResult{State: CommitDone, Receipt: append([]byte(nil), rec.Receipts[match].Receipt...), Idempotent: true}, nil
+	} else if other >= 0 {
+		return Reservation{}, nil, &CloneConflictError{KeyID: keyID, Seq: seq}
+	}
+	if seq <= rec.AppliedWatermark {
+		return Reservation{}, nil, &ResultUnknownError{KeyID: keyID, Seq: seq, Digest: digest}
+	}
+	if seq <= rec.ReservedHighWater {
+		return Reservation{}, nil, &SeqConflictError{NextRequestSeq: nextRequestSeq(rec)}
+	}
+	if seq > rec.ReservedHighWater {
+		rec.ReservedHighWater = seq
+	}
+	started := formatTimestamp(now)
+	rec.Pending = append(rec.Pending, seqReceipt{
+		KeyID: keyID, Seq: seq, Digest: digest, RecordedAt: started,
+		Owner: s.owner, StartedAt: started,
+	})
+	if err := s.writeLocked(rec); err != nil {
+		return Reservation{}, nil, err
+	}
+	return Reservation{KeyID: keyID, Seq: seq, Digest: digest, Owner: s.owner, StartedAt: now.UTC()}, nil, nil
+}
+
+// Complete resolves a Begin reservation. A missing/expired/foreign reservation
+// is result-unknown, never a retryable in-progress signal.
+func (s *SeqStore) Complete(res Reservation, receipt []byte, now time.Time) (CommitResult, error) {
+	if res.KeyID == "" || res.Seq == 0 || res.Digest == "" {
 		return CommitResult{}, fail(CodeSeqReplay, "request_seq")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -298,48 +524,83 @@ func (s *SeqStore) Commit(keyID string, seq uint64, digest string, receipt []byt
 		return CommitResult{}, err
 	}
 	rec.Receipts = pruneReceipts(rec.Receipts, now)
-	found := -1
-	otherAtSeq := false
-	for i := range rec.Receipts {
-		r := &rec.Receipts[i]
-		if r.Seq != seq {
-			continue
+	idx := -1
+	for i := range rec.Pending {
+		if rec.Pending[i].KeyID == res.KeyID && rec.Pending[i].Seq == res.Seq {
+			idx = i
+			break
 		}
-		if r.KeyID != keyID {
-			otherAtSeq = true
-			continue
+	}
+	if idx < 0 {
+		if match, _ := s.findReceiptLocked(&rec, res.KeyID, res.Seq); match >= 0 {
+			if rec.Receipts[match].Digest != res.Digest {
+				return CommitResult{}, &CloneConflictError{KeyID: res.KeyID, Seq: res.Seq}
+			}
+			return CommitResult{State: CommitDone, Receipt: append([]byte(nil), rec.Receipts[match].Receipt...), Idempotent: true}, nil
 		}
-		if r.Digest != digest {
-			return CommitResult{}, &CloneConflictError{KeyID: keyID, Seq: seq}
+		if res.Seq <= rec.AppliedWatermark {
+			return CommitResult{}, &ResultUnknownError{KeyID: res.KeyID, Seq: res.Seq, Digest: res.Digest}
 		}
-		found = i
-	}
-	if otherAtSeq && found < 0 {
-		return CommitResult{}, &CloneConflictError{KeyID: keyID, Seq: seq}
-	}
-	if seq <= rec.AppliedWatermark {
-		if found >= 0 {
-			return CommitResult{State: CommitDone, Receipt: append([]byte(nil), rec.Receipts[found].Receipt...), Idempotent: true}, nil
+		if res.Seq <= rec.ReservedHighWater {
+			return CommitResult{}, &SeqConflictError{NextRequestSeq: nextRequestSeq(rec)}
 		}
-		// The applied receipt was evicted by the 256/24h bound. The operation
-		// may have run, so never replay it; hand back the first untouched
-		// sequence so the client can resynchronise and retry a new request.
-		return CommitResult{}, &SeqConflictError{NextRequestSeq: nextRequestSeq(rec)}
+		return CommitResult{}, &ResultUnknownError{KeyID: res.KeyID, Seq: res.Seq, Digest: res.Digest}
 	}
-	if seq <= rec.ReservedHighWater && found < 0 {
-		return CommitResult{}, &SeqConflictError{NextRequestSeq: nextRequestSeq(rec)}
+	pending := rec.Pending[idx]
+	if res.Owner != "" && pending.Owner != res.Owner {
+		rec.Pending = append(rec.Pending[:idx], rec.Pending[idx+1:]...)
+		if pending.Seq > rec.AppliedWatermark {
+			rec.AppliedWatermark = pending.Seq
+		}
+		if err := s.writeLocked(rec); err != nil {
+			return CommitResult{}, err
+		}
+		return CommitResult{}, &ResultUnknownError{KeyID: res.KeyID, Seq: res.Seq, Digest: res.Digest}
 	}
-	rec.AppliedWatermark = seq
-	if seq > rec.ReservedHighWater {
-		rec.ReservedHighWater = seq
+	if pending.Digest != res.Digest {
+		return CommitResult{}, &CloneConflictError{KeyID: res.KeyID, Seq: res.Seq}
 	}
-	if found < 0 {
-		rec.Receipts = append(rec.Receipts, seqReceipt{KeyID: keyID, Seq: seq, Digest: digest, Receipt: append([]byte(nil), receipt...), RecordedAt: formatTimestamp(now)})
+	if !s.leaseLive(pending, now) {
+		rec.Pending = append(rec.Pending[:idx], rec.Pending[idx+1:]...)
+		if pending.Seq > rec.AppliedWatermark {
+			rec.AppliedWatermark = pending.Seq
+		}
+		if err := s.writeLocked(rec); err != nil {
+			return CommitResult{}, err
+		}
+		return CommitResult{}, &ResultUnknownError{KeyID: res.KeyID, Seq: res.Seq, Digest: res.Digest}
+	}
+	rec.Pending = append(rec.Pending[:idx], rec.Pending[idx+1:]...)
+	rec.Receipts = append(rec.Receipts, seqReceipt{
+		KeyID: res.KeyID, Seq: res.Seq, Digest: res.Digest,
+		Receipt: append([]byte(nil), receipt...), RecordedAt: formatTimestamp(now),
+		Owner: pending.Owner, StartedAt: pending.StartedAt,
+	})
+	rec.Receipts = pruneReceipts(rec.Receipts, now)
+	if res.Seq > rec.AppliedWatermark {
+		rec.AppliedWatermark = res.Seq
+	}
+	if rec.ReservedHighWater < res.Seq {
+		rec.ReservedHighWater = res.Seq
 	}
 	if err := s.writeLocked(rec); err != nil {
 		return CommitResult{}, err
 	}
 	return CommitResult{State: CommitDone, Receipt: append([]byte(nil), receipt...)}, nil
+}
+
+// Commit is the one-shot server helper: Begin (durable in-flight) then
+// Complete (durable result). A concurrent second request observes the in-flight
+// record and gets busy rather than executing alongside the first.
+func (s *SeqStore) Commit(keyID string, seq uint64, digest string, receipt []byte, now time.Time) (CommitResult, error) {
+	res, existing, err := s.Begin(keyID, seq, digest, now)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	if existing != nil {
+		return *existing, nil
+	}
+	return s.Complete(res, receipt, now)
 }
 
 // nextRequestSeq returns the first sequence that is above both the reserved

@@ -276,6 +276,29 @@ func TestClient409RetriesOnlyOnce(t *testing.T) {
 	}
 }
 
+func TestClientDoesNotRetryBusyOrUnknown(t *testing.T) {
+	var calls int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Retry-After", "10")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"probe_in_progress"}`))
+	})
+	server := httptest.NewTLSServer(handler)
+	defer server.Close()
+	c, _ := newSignedTestClient(t, server, handler)
+	_, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
+	if err == nil {
+		t.Fatal("busy response unexpectedly succeeded")
+	}
+	if he, ok := err.(*HTTPError); !ok || he.Status != http.StatusServiceUnavailable || he.RetryAfter != 10*time.Second {
+		t.Fatalf("busy error = %#v", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("busy calls = %d, want no automatic retry", got)
+	}
+}
+
 func TestClientFailsClosedWhenAuditBroken(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) })
 	server := httptest.NewTLSServer(handler)

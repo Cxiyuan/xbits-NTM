@@ -212,12 +212,31 @@ func TestHTTPStatusMapping(t *testing.T) {
 		{CodeRateLimited, http.StatusTooManyRequests},
 		{CodeBodyTooLarge, http.StatusRequestEntityTooLarge},
 		{CodeSeqReplay, http.StatusConflict},
+		{CodeSeqConflict, http.StatusConflict},
+		{CodeCloneConflict, http.StatusConflict},
+		{CodeInProgress, http.StatusServiceUnavailable},
+		{CodeResultUnknown, http.StatusServiceUnavailable},
 		{CodeStrictParse, http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		if got := HTTPStatus(&Error{Code: tc.code}); got != tc.want {
 			t.Fatalf("%s: %d, want %d", tc.code, got, tc.want)
 		}
+	}
+}
+
+func TestBusyUnknownAndConflictCodesAreDistinct(t *testing.T) {
+	busy := &InProgressError{KeyID: "key", Seq: 1, RetryAfter: 7 * time.Second}
+	unknown := &ResultUnknownError{KeyID: "key", Seq: 1, Digest: "d"}
+	conflict := &SeqConflictError{NextRequestSeq: 2}
+	if CodeOf(busy) == CodeOf(unknown) || CodeOf(busy) == CodeOf(conflict) || CodeOf(unknown) == CodeOf(conflict) {
+		t.Fatalf("codes collide: %q %q %q", CodeOf(busy), CodeOf(unknown), CodeOf(conflict))
+	}
+	if HTTPRetryAfter(busy) != 7*time.Second || HTTPRetryAfter(unknown) != 0 {
+		t.Fatalf("retry-after = %v/%v", HTTPRetryAfter(busy), HTTPRetryAfter(unknown))
+	}
+	if HTTPStatus(busy) != http.StatusServiceUnavailable || HTTPStatus(unknown) != http.StatusServiceUnavailable || HTTPStatus(conflict) != http.StatusConflict {
+		t.Fatalf("statuses = %d/%d/%d", HTTPStatus(busy), HTTPStatus(unknown), HTTPStatus(conflict))
 	}
 }
 
@@ -281,6 +300,30 @@ func TestVerifierFailsClosedWhenAuditBroken(t *testing.T) {
 	}
 }
 
+func TestVerifierBeginSerializesAndExecutesOnce(t *testing.T) {
+	f := newFixture(t)
+	v := testVerifier(f.binding, f.seq, testNow)
+	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":1}`))
+	first, err := v.Begin(req)
+	if err != nil || first.Reservation == nil {
+		t.Fatalf("first Begin = %+v, %v", first, err)
+	}
+	if _, err := v.Begin(req); CodeOf(err) != CodeInProgress {
+		t.Fatalf("same request busy code = %q", CodeOf(err))
+	}
+	next := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":2}`))
+	if _, err := v.Begin(next); CodeOf(err) != CodeInProgress {
+		t.Fatalf("next seq busy code = %q", CodeOf(err))
+	}
+	if _, err := v.Complete(first, http.StatusOK, []byte(`{"ok":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := v.Begin(req)
+	if err != nil || !retry.Idempotent || !bytes.Equal(retry.Receipt, ControlReceipt(http.StatusOK, []byte(`{"ok":true}`))) {
+		t.Fatalf("resolved retry = %+v, %v", retry, err)
+	}
+}
+
 func TestSeqReservedPendingAndReceiptEviction(t *testing.T) {
 	s := testSeqStore(t)
 	if _, err := s.Reserve(); err != nil {
@@ -299,11 +342,11 @@ func TestSeqReservedPendingAndReceiptEviction(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = s2.Commit("key", 1, "digest", nil, testNow.Add(25*time.Hour))
-	var evicted *SeqConflictError
-	if !errors.As(err, &evicted) || evicted.NextRequestSeq != 2 {
-		t.Fatalf("evicted receipt conflict = %#v", err)
+	var unknown *ResultUnknownError
+	if !errors.As(err, &unknown) || unknown.Seq != 1 {
+		t.Fatalf("evicted receipt unknown = %#v", err)
 	}
-	if CodeOf(err) != CodeSeqConflict || HTTPStatus(err) != http.StatusConflict {
+	if CodeOf(err) != CodeResultUnknown || HTTPStatus(err) != http.StatusServiceUnavailable {
 		t.Fatalf("evicted receipt code/status = %q/%d", CodeOf(err), HTTPStatus(err))
 	}
 }

@@ -6,8 +6,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestSeqReservePersistsAcrossReopen(t *testing.T) {
@@ -139,21 +142,21 @@ func TestSeqReadRejectsSymlink(t *testing.T) {
 	}
 }
 
-func TestSeqReceiptCountBoundResynchronisesOldest(t *testing.T) {
+func TestSeqReceiptCountBoundIsOutcomeUnknown(t *testing.T) {
 	s := testSeqStore(t)
 	for i := 1; i <= MaxSeqReceipts+1; i++ {
 		if _, err := s.Commit("key", uint64(i), fmt.Sprintf("digest-%d", i), []byte(fmt.Sprintf("receipt-%d", i)), testNow); err != nil {
 			t.Fatalf("commit %d: %v", i, err)
 		}
 	}
-	// The first receipt fell out of the 256-entry bound, so it is no longer
-	// replayable; the caller must resynchronise past the whole reserved range.
+	// The first receipt fell out of the 256-entry bound, so its result cannot
+	// be proven: report outcome unknown, never a retryable 409.
 	_, err := s.Commit("key", 1, "digest-1", nil, testNow)
-	var conflict *SeqConflictError
-	if !errors.As(err, &conflict) || conflict.NextRequestSeq != MaxSeqReceipts+2 {
+	var unknown *ResultUnknownError
+	if !errors.As(err, &unknown) || unknown.Seq != 1 {
 		t.Fatalf("oldest evicted = %#v, %v", err, err)
 	}
-	if CodeOf(err) != CodeSeqConflict || HTTPStatus(err) != http.StatusConflict {
+	if CodeOf(err) != CodeResultUnknown || HTTPStatus(err) != http.StatusServiceUnavailable {
 		t.Fatalf("oldest evicted code/status = %q/%d", CodeOf(err), HTTPStatus(err))
 	}
 	// A receipt still inside the bound is byte-identical and idempotent.
@@ -219,5 +222,236 @@ func TestSeqGlobalHighWaterAndKeyScopedIdempotency(t *testing.T) {
 	}
 	if r, err := s.Commit("new-key", 2, "digest-new", []byte("receipt-new"), testNow); err != nil || r.Idempotent {
 		t.Fatalf("new key next seq = %+v, %v", r, err)
+	}
+}
+
+func readSeqRecord(t *testing.T, s *SeqStore) seqRecord {
+	t.Helper()
+	rec, err := s.readNoLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+func TestSeqDecisionTableFiveStates(t *testing.T) {
+	s := testSeqStore(t)
+	// seq > reserved_high_water: normal execution and receipt.
+	first, err := s.Commit("key", 1, "digest-1", []byte("receipt-1"), testNow)
+	if err != nil || first.State != CommitDone || first.Idempotent {
+		t.Fatalf("normal first = %#v, %v", first, err)
+	}
+	// done + receipt: exact bytes, idempotent, never re-execute.
+	retry, err := s.Commit("key", 1, "digest-1", []byte("ignored"), testNow)
+	if err != nil || !retry.Idempotent || string(retry.Receipt) != "receipt-1" {
+		t.Fatalf("idempotent retry = %#v, %v", retry, err)
+	}
+	// same key+seq, different digest: AC-11 clone conflict, not 409 next_seq.
+	_, err = s.Commit("key", 1, "digest-2", nil, testNow)
+	var clone *CloneConflictError
+	if !errors.As(err, &clone) || CodeOf(err) != CodeCloneConflict || HTTPStatus(err) != http.StatusConflict {
+		t.Fatalf("clone conflict = %#v, %v", err, err)
+	}
+	// applied < seq <= reserved without an in-flight record: 409 next_seq.
+	reservedGap := testSeqStore(t)
+	if _, err := reservedGap.Reserve(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = reservedGap.Commit("key", 1, "digest", []byte("r"), testNow)
+	var conflict *SeqConflictError
+	if !errors.As(err, &conflict) || conflict.NextRequestSeq != 2 {
+		t.Fatalf("reserved gap = %#v", err)
+	}
+	if CodeOf(err) != CodeSeqConflict || HTTPStatus(err) != http.StatusConflict {
+		t.Fatalf("reserved gap code/status = %q/%d", CodeOf(err), HTTPStatus(err))
+	}
+	// seq <= applied and receipt missing/evicted: outcome unknown, not 409.
+	_, err = s.Commit("key", 1, "digest-1", nil, testNow.Add(25*time.Hour))
+	var unknown *ResultUnknownError
+	if !errors.As(err, &unknown) || unknown.Seq != 1 {
+		t.Fatalf("missing receipt = %#v", err)
+	}
+	if CodeOf(err) != CodeResultUnknown || HTTPStatus(err) != http.StatusServiceUnavailable {
+		t.Fatalf("missing receipt code/status = %q/%d", CodeOf(err), HTTPStatus(err))
+	}
+}
+
+func TestSeqLiveInProgressIsBusyAndDoesNotMutate(t *testing.T) {
+	s := testSeqStore(t)
+	res, existing, err := s.Begin("key", 1, "digest-1", testNow)
+	if err != nil || existing != nil {
+		t.Fatalf("Begin = %#v, %#v, %v", res, existing, err)
+	}
+	before := readSeqRecord(t, s)
+	// A second request for the same key is busy regardless of seq/digest.
+	for _, tc := range []struct {
+		seq    uint64
+		digest string
+	}{{2, "digest-2"}, {1, "digest-1"}} {
+		_, _, err := s.Begin("key", tc.seq, tc.digest, testNow)
+		var busy *InProgressError
+		if !errors.As(err, &busy) || busy.RetryAfter <= 0 || busy.Seq != 1 {
+			t.Fatalf("busy Begin(%d,%s) = %#v", tc.seq, tc.digest, err)
+		}
+		if CodeOf(err) != CodeInProgress || HTTPStatus(err) != http.StatusServiceUnavailable {
+			t.Fatalf("busy code/status = %q/%d", CodeOf(err), HTTPStatus(err))
+		}
+		if _, err := s.Commit("key", tc.seq, tc.digest, []byte("r"), testNow); CodeOf(err) != CodeInProgress {
+			t.Fatalf("busy Commit(%d,%s) code = %q", tc.seq, tc.digest, CodeOf(err))
+		}
+	}
+	after := readSeqRecord(t, s)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("busy request mutated the record:\nbefore=%+v\nafter=%+v", before, after)
+	}
+	if _, err := s.Complete(res, []byte("receipt-1"), testNow); err != nil {
+		t.Fatal(err)
+	}
+	// After the owner resolves, a different sequence is accepted normally.
+	result, err := s.Commit("key", 2, "digest-2", []byte("receipt-2"), testNow)
+	if err != nil || result.State != CommitDone {
+		t.Fatalf("post-busy normal = %#v, %v", result, err)
+	}
+}
+
+func TestPlatformSerializesConcurrentRequestAndExecutesOnce(t *testing.T) {
+	s := testSeqStore(t)
+	var hits int32
+	handle := func(seq uint64, digest string) error {
+		res, existing, err := s.Begin("key", seq, digest, testNow)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			return nil
+		}
+		atomic.AddInt32(&hits, 1)
+		_, err = s.Complete(res, []byte(fmt.Sprintf("receipt-%d", seq)), testNow)
+		return err
+	}
+	// The first request owns the durable in-flight record and is executing.
+	res, existing, err := s.Begin("key", 1, "digest-1", testNow)
+	if err != nil || existing != nil {
+		t.Fatalf("first Begin = %#v, %#v, %v", res, existing, err)
+	}
+	atomic.AddInt32(&hits, 1)
+	// Both a different seq and the same seq+digest are rejected before the
+	// handler can run.
+	if err := handle(2, "digest-2"); CodeOf(err) != CodeInProgress {
+		t.Fatalf("different seq code = %q", CodeOf(err))
+	}
+	if err := handle(1, "digest-1"); CodeOf(err) != CodeInProgress {
+		t.Fatalf("same seq/digest code = %q", CodeOf(err))
+	}
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Fatalf("platform hits = %d, want 1", got)
+	}
+	if _, err := s.Complete(res, []byte("receipt-1"), testNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle(2, "digest-2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&hits); got != 2 {
+		t.Fatalf("platform hits after resolve = %d, want 2", got)
+	}
+}
+
+func TestSeqCrashRestartConvergesUnknownThenNormal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "request-seq.json")
+	before, err := OpenSeqStoreWithOwner(path, "probe-1", "process-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, existing, err := before.Begin("key", 1, "digest-1", testNow); err != nil || existing != nil {
+		t.Fatalf("crash Begin = %#v, %v", existing, err)
+	}
+	// A restart under a different owner must first turn the unresolved entry
+	// into outcome-unknown, then accept a new sequence.
+	after, err := OpenSeqStoreWithOwner(path, "probe-1", "process-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := readSeqRecord(t, after)
+	if rec.AppliedWatermark != 1 || len(rec.Pending) != 0 {
+		t.Fatalf("restart did not converge: %+v", rec)
+	}
+	_, err = after.Commit("key", 1, "digest-1", nil, testNow)
+	var unknown *ResultUnknownError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("converged retry = %#v", err)
+	}
+	result, err := after.Commit("key", 2, "digest-2", []byte("receipt-2"), testNow)
+	if err != nil || result.State != CommitDone {
+		t.Fatalf("post-restart normal = %#v, %v", result, err)
+	}
+}
+
+func TestSeqSameOwnerReopenKeepsInFlight(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "request-seq.json")
+	first, err := OpenSeqStoreWithOwner(path, "probe-1", "process-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := first.Begin("key", 1, "digest-1", testNow); err != nil {
+		t.Fatal(err)
+	}
+	second, err := OpenSeqStoreWithOwner(path, "probe-1", "process-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := readSeqRecord(t, second)
+	if len(rec.Pending) != 1 || rec.AppliedWatermark != 0 {
+		t.Fatalf("same-owner reopen converged an owned request: %+v", rec)
+	}
+	if _, _, err := second.Begin("key", 2, "digest-2", testNow); CodeOf(err) != CodeInProgress {
+		t.Fatalf("same-owner reopen lost serialization: %q", CodeOf(err))
+	}
+}
+
+func TestSeqLeaseExpiryConvergesUnknownThenNormal(t *testing.T) {
+	s := testSeqStore(t)
+	if _, _, err := s.Begin("key", 1, "digest-1", testNow); err != nil {
+		t.Fatal(err)
+	}
+	// Before the lease ends the same key is still busy.
+	if _, err := s.Commit("key", 2, "digest-2", nil, testNow.Add(SeqLeaseDuration-time.Second)); CodeOf(err) != CodeInProgress {
+		t.Fatalf("pre-expiry busy code = %q", CodeOf(err))
+	}
+	// After the lease ends the old result is unknown, never retryable.
+	_, err := s.Commit("key", 1, "digest-1", nil, testNow.Add(SeqLeaseDuration+time.Second))
+	var unknown *ResultUnknownError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("expired lease = %#v", err)
+	}
+	result, err := s.Commit("key", 2, "digest-2", []byte("receipt-2"), testNow.Add(SeqLeaseDuration+2*time.Second))
+	if err != nil || result.State != CommitDone {
+		t.Fatalf("post-expiry normal = %#v, %v", result, err)
+	}
+}
+
+func TestSeqAppliedWatermarkIsMonotonic(t *testing.T) {
+	s := testSeqStore(t)
+	if _, err := s.Commit("key", 5, "digest-5", []byte("r5"), testNow); err != nil {
+		t.Fatal(err)
+	}
+	rec := readSeqRecord(t, s)
+	if rec.AppliedWatermark != 5 || rec.ReservedHighWater != 5 {
+		t.Fatalf("first watermarks = %+v", rec)
+	}
+	// An old unknown result must not lower the applied watermark.
+	if _, err := s.Commit("key", 3, "digest-3", nil, testNow); CodeOf(err) != CodeResultUnknown {
+		t.Fatalf("old unknown code = %q", CodeOf(err))
+	}
+	rec = readSeqRecord(t, s)
+	if rec.AppliedWatermark != 5 {
+		t.Fatalf("applied watermark moved backwards: %+v", rec)
+	}
+	if _, err := s.Commit("key", 6, "digest-6", []byte("r6"), testNow); err != nil {
+		t.Fatal(err)
+	}
+	rec = readSeqRecord(t, s)
+	if rec.AppliedWatermark != 6 || rec.ReservedHighWater != 6 {
+		t.Fatalf("final watermarks = %+v", rec)
 	}
 }

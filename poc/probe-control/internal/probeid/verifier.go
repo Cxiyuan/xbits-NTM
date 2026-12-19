@@ -40,15 +40,19 @@ type Request struct {
 // The sequence high-water is advanced only after the signature and endpoint
 // checks pass, so an unauthenticated request cannot consume a sequence.
 type Verifier struct {
-	ProbeID         string
-	KeyID           string
-	PublicKey       ed25519.PublicKey
-	State           CredentialState
-	BindingEpoch    int64
-	Now             func() time.Time
-	Skew            time.Duration
-	MaxBody         int64
-	HighWater       SeqHighWater
+	ProbeID      string
+	KeyID        string
+	PublicKey    ed25519.PublicKey
+	State        CredentialState
+	BindingEpoch int64
+	Now          func() time.Time
+	Skew         time.Duration
+	MaxBody      int64
+	HighWater    SeqHighWater
+	// Rotation, when set, makes the verifier accept new signed requests only
+	// from the phase's active signing key. A retiring key can still be checked
+	// by RotationRecord.CanVerify elsewhere in the overlap window.
+	Rotation        *RotationRecord
 	Limiter         *RateLimiter
 	EndpointAllowed func(path string) bool
 	// AllowedSources restricts the direct transport source (E-3). It is the
@@ -59,13 +63,16 @@ type Verifier struct {
 
 // VerifiedRequest is the authenticated request material.
 type VerifiedRequest struct {
-	Headers    RequestHeaders
-	Timestamp  time.Time
-	Seq        uint64
-	BodySHA256 string
-	RemoteIP   string
-	Receipt    []byte
-	Idempotent bool
+	Headers       RequestHeaders
+	Timestamp     time.Time
+	Seq           uint64
+	BodySHA256    string
+	RemoteIP      string
+	Receipt       []byte
+	Idempotent    bool
+	Reservation   *Reservation
+	digest        string
+	legacyPending bool
 }
 
 // DefaultEndpointAllowed allows the frozen control endpoint only.
@@ -102,52 +109,69 @@ func (v *Verifier) Verify(req Request) (VerifiedRequest, error) {
 // VerifyWithReceipt stores the exact platform response bytes (status + body)
 // with the applied watermark and request receipt in one atomic sequence write.
 func (v *Verifier) VerifyWithReceipt(req Request, status int, responseBody []byte) (VerifiedRequest, error) {
+	verified, err := v.Begin(req)
+	if err != nil {
+		return VerifiedRequest{}, err
+	}
+	return v.Complete(verified, status, responseBody)
+}
+
+type verifiedCheck struct {
+	headers  RequestHeaders
+	now      time.Time
+	ts       time.Time
+	seq      uint64
+	bodyHash string
+	digest   string
+}
+
+func (v *Verifier) check(req Request) (verifiedCheck, error) {
 	now := v.clock()
 	// 1. TLS
 	if !req.TLS {
-		return v.reject(CodeTLSRequired, req, "tls")
+		return verifiedCheck{}, v.rejectErr(CodeTLSRequired, req, "tls")
 	}
 	// 2. size
 	if int64(len(req.Body)) > v.maxBody() {
-		return v.reject(CodeBodyTooLarge, req, "body")
+		return verifiedCheck{}, v.rejectErr(CodeBodyTooLarge, req, "body")
 	}
 	// 3. credential state and header presence
 	if v.State == CredentialRevoked {
-		return v.reject(CodeCredentialRevoked, req, "credential")
+		return verifiedCheck{}, v.rejectErr(CodeCredentialRevoked, req, "credential")
 	}
 	if v.State == CredentialRejected {
-		return v.reject(CodeCredentialRejected, req, "credential")
+		return verifiedCheck{}, v.rejectErr(CodeCredentialRejected, req, "credential")
 	}
 	if v.State == CredentialPending {
-		return v.reject(CodeCredentialPending, req, "credential")
+		return verifiedCheck{}, v.rejectErr(CodeCredentialPending, req, "credential")
 	}
 	if v.State != CredentialActive || len(v.PublicKey) != ed25519.PublicKeySize {
-		return v.reject(CodeCredentialPending, req, "credential")
+		return verifiedCheck{}, v.rejectErr(CodeCredentialPending, req, "credential")
 	}
 	headers, err := FromHeader(req.Header)
 	if err != nil {
-		return v.reject(CodeOf(err), req, "headers")
+		return verifiedCheck{}, v.rejectErr(CodeOf(err), req, "headers")
 	}
 	if headers.ProbeID != v.ProbeID {
-		return v.reject(CodeProbeMismatch, req, "probe_id")
+		return verifiedCheck{}, v.rejectErr(CodeProbeMismatch, req, "probe_id")
 	}
 	if headers.KeyID != v.KeyID {
-		return v.reject(CodeKeyIDMismatch, req, "key_id")
+		return verifiedCheck{}, v.rejectErr(CodeKeyIDMismatch, req, "key_id")
 	}
 	// 4. time and sequence
 	ts, err := parseTimestamp(headers.Timestamp)
 	if err != nil {
-		return v.reject(CodeTimestampInvalid, req, "timestamp")
+		return verifiedCheck{}, v.rejectErr(CodeTimestampInvalid, req, "timestamp")
 	}
 	if ts.After(now.Add(v.skew())) || ts.Before(now.Add(-v.skew())) {
-		return v.reject(CodeClockSkew, req, "timestamp")
+		return verifiedCheck{}, v.rejectErr(CodeClockSkew, req, "timestamp")
 	}
 	seq, err := parseDecimal(headers.RequestSeq)
 	if err != nil {
-		return v.reject(CodeSeqReplay, req, "request_seq")
+		return verifiedCheck{}, v.rejectErr(CodeSeqReplay, req, "request_seq")
 	}
 	if v.HighWater == nil {
-		return v.reject(CodeSeqPersist, req, "high_water")
+		return verifiedCheck{}, v.rejectErr(CodeSeqPersist, req, "high_water")
 	}
 	// 5. body hash is computed from the exact bytes; the canonical string binds
 	// it before signature verification.
@@ -155,20 +179,32 @@ func (v *Verifier) VerifyWithReceipt(req Request, status int, responseBody []byt
 	// 6. signature
 	canonical, err := CanonicalRequest(req.Method, req.PathAndQuery, headers.ProbeID, headers.KeyID, ts, seq, req.Body)
 	if err != nil {
-		return v.reject(CodeSignatureInvalid, req, "canonical")
+		return verifiedCheck{}, v.rejectErr(CodeSignatureInvalid, req, "canonical")
 	}
 	if !VerifyCanonicalSignature(v.PublicKey, canonical, headers.Signature) {
-		return v.reject(CodeSignatureInvalid, req, "signature")
+		return verifiedCheck{}, v.rejectErr(CodeSignatureInvalid, req, "signature")
+	}
+	// 6b. New requests are accepted only from the active signing key. A
+	// retiring key is limited to verification of a sequence already reserved
+	// before it retired; it can never claim a new sequence.
+	if v.Rotation != nil && !v.Rotation.CanSign(headers.KeyID, now) {
+		if !v.Rotation.CanVerify(headers.KeyID, now) {
+			return verifiedCheck{}, v.rejectErr(CodeKeyIDMismatch, req, "not_active_key")
+		}
+		high, highErr := v.HighWater.Current()
+		if highErr != nil || seq > high {
+			return verifiedCheck{}, v.rejectErr(CodeKeyIDMismatch, req, "not_active_key")
+		}
 	}
 	// 7. rate limit only after authentication.
 	if v.Limiter != nil && !v.Limiter.Allow(v.KeyID, now) {
-		return v.reject(CodeRateLimited, req, "rate")
+		return verifiedCheck{}, v.rejectErr(CodeRateLimited, req, "rate")
 	}
 	// 8. endpoint authorization and direct-source policy
 	if len(v.AllowedSources) > 0 {
 		addr, err := netip.ParseAddr(req.RemoteIP)
 		if err != nil {
-			return v.reject(CodeSourceForbidden, req, "remote_ip")
+			return verifiedCheck{}, v.rejectErr(CodeSourceForbidden, req, "remote_ip")
 		}
 		allowedSource := false
 		for _, prefix := range v.AllowedSources {
@@ -178,7 +214,7 @@ func (v *Verifier) VerifyWithReceipt(req Request, status int, responseBody []byt
 			}
 		}
 		if !allowedSource {
-			return v.reject(CodeSourceForbidden, req, "remote_ip")
+			return verifiedCheck{}, v.rejectErr(CodeSourceForbidden, req, "remote_ip")
 		}
 	}
 	allowed := DefaultEndpointAllowed
@@ -186,39 +222,83 @@ func (v *Verifier) VerifyWithReceipt(req Request, status int, responseBody []byt
 		allowed = v.EndpointAllowed
 	}
 	if !allowed(req.PathAndQuery) {
-		return v.reject(CodeEndpointForbidden, req, "endpoint")
+		return verifiedCheck{}, v.rejectErr(CodeEndpointForbidden, req, "endpoint")
 	}
-	// 9. durable replay commit is the last state change before strict parsing.
-	//    Same seq + same request digest is an idempotent retry (N16); same seq
-	//    with a different digest is 409 with next_request_seq.
-	digest := requestDigest(canonical)
-	receipt := ControlReceipt(status, responseBody)
-	result, err := v.HighWater.Commit(headers.KeyID, seq, digest, receipt, now)
+	return verifiedCheck{
+		headers: headers, now: now, ts: ts, seq: seq,
+		bodyHash: bodyHash, digest: requestDigest(canonical),
+	}, nil
+}
+
+// Begin performs the fixed-order checks and durably reserves the request as
+// the single unresolved entry for this key. A second request for the same key
+// gets 503 busy before it can execute.
+func (v *Verifier) Begin(req Request) (VerifiedRequest, error) {
+	checked, err := v.check(req)
 	if err != nil {
-		if auditErr := v.recordReject(err, req); auditErr != nil {
+		return VerifiedRequest{}, err
+	}
+	verified := VerifiedRequest{
+		Headers: checked.headers, Timestamp: checked.ts, Seq: checked.seq,
+		BodySHA256: checked.bodyHash, RemoteIP: req.RemoteIP, digest: checked.digest,
+	}
+	if reserver, ok := v.HighWater.(SeqReserver); ok {
+		res, existing, err := reserver.Begin(checked.headers.KeyID, checked.seq, checked.digest, checked.now)
+		if err != nil {
+			if auditErr := v.recordReject(err, req); auditErr != nil {
+				return VerifiedRequest{}, auditErr
+			}
+			return VerifiedRequest{}, err
+		}
+		if existing != nil {
+			verified.Receipt = existing.Receipt
+			verified.Idempotent = true
+			if v.Audit != nil {
+				if auditErr := v.Audit.Record(AuditAuthOK, v.ProbeID, v.KeyID, "idempotent", req.RemoteIP, v.clock()); auditErr != nil {
+					return VerifiedRequest{}, auditErr
+				}
+			}
+			return verified, nil
+		}
+		verified.Reservation = &res
+		return verified, nil
+	}
+	verified.legacyPending = true
+	return verified, nil
+}
+
+// Complete resolves a Begin reservation with the exact status+body receipt.
+func (v *Verifier) Complete(verified VerifiedRequest, status int, responseBody []byte) (VerifiedRequest, error) {
+	if verified.Reservation == nil && !verified.legacyPending {
+		return verified, nil
+	}
+	receipt := ControlReceipt(status, responseBody)
+	var result CommitResult
+	var err error
+	if verified.Reservation != nil {
+		reserver, ok := v.HighWater.(SeqReserver)
+		if !ok {
+			return VerifiedRequest{}, fail(CodeSeqPersist, "high_water")
+		}
+		result, err = reserver.Complete(*verified.Reservation, receipt, v.clock())
+	} else {
+		result, err = v.HighWater.Commit(v.KeyID, verified.Seq, verified.digest, receipt, v.clock())
+	}
+	if err != nil {
+		if auditErr := v.recordReject(err, Request{RemoteIP: verified.RemoteIP}); auditErr != nil {
 			return VerifiedRequest{}, auditErr
 		}
 		return VerifiedRequest{}, err
 	}
-	idempotent := result.Idempotent
-	reason := "control"
-	if idempotent {
-		reason = "idempotent"
-	}
+	verified.Receipt = result.Receipt
+	verified.Reservation = nil
+	verified.legacyPending = false
 	if v.Audit != nil {
-		if auditErr := v.Audit.Record(AuditAuthOK, v.ProbeID, v.KeyID, reason, req.RemoteIP, now); auditErr != nil {
+		if auditErr := v.Audit.Record(AuditAuthOK, v.ProbeID, v.KeyID, "control", verified.RemoteIP, v.clock()); auditErr != nil {
 			return VerifiedRequest{}, auditErr
 		}
 	}
-	return VerifiedRequest{
-		Headers:    headers,
-		Timestamp:  ts,
-		Seq:        seq,
-		BodySHA256: bodyHash,
-		RemoteIP:   req.RemoteIP,
-		Receipt:    result.Receipt,
-		Idempotent: idempotent,
-	}, nil
+	return verified, nil
 }
 
 // VerifyAndParse runs Verify and then the strict JSON parse mandated as the
@@ -236,6 +316,10 @@ func (v *Verifier) VerifyAndParse(req Request, dst any) (VerifiedRequest, error)
 }
 
 func (v *Verifier) reject(code Code, req Request, detail string) (VerifiedRequest, error) {
+	return VerifiedRequest{}, v.rejectErr(code, req, detail)
+}
+
+func (v *Verifier) rejectErr(code Code, req Request, detail string) error {
 	err := failDetail(code, detail, detail)
 	if v.Audit != nil {
 		event := AuditAuthFailed
@@ -243,10 +327,10 @@ func (v *Verifier) reject(code Code, req Request, detail string) (VerifiedReques
 			event = AuditReplay
 		}
 		if auditErr := v.Audit.Record(event, v.ProbeID, v.KeyID, string(code), req.RemoteIP, v.clock()); auditErr != nil {
-			return VerifiedRequest{}, auditErr
+			return auditErr
 		}
 	}
-	return VerifiedRequest{}, err
+	return err
 }
 
 func (v *Verifier) recordReject(reason error, req Request) error {

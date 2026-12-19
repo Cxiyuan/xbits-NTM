@@ -168,38 +168,61 @@ cross-process flock. Any read/validation/write failure returns no sequence and
 the request is not signed and not sent (fail closed). A crash after the durable
 write leaves a gap, never a reuse.
 
-The platform keeps its own durable high-water per probe/key. A request is
-rejected when request_seq <= high-water. The high-water is advanced only after
-the signature and endpoint checks pass, so an unauthenticated request cannot
-consume a sequence. A platform process restart loads the durable high-water:
-replaying a previously accepted request after restart must fail.
+The platform keeps its own durable high-water per probe/key. A request at or
+below the high-water is never executed again; the receipt/watermark table below
+decides whether it is an idempotent replay, a clone conflict, outcome-unknown
+or a 409 resync signal. The high-water is advanced only after the signature and
+endpoint checks pass, so an unauthenticated request cannot consume a sequence.
+A platform process restart loads the durable high-water: replaying a previously
+accepted request after restart must fail.
 
 Auxiliary time window: |now - timestamp| <= 300 seconds. The persisted sequence
 is primary; the time window is secondary and does not replace it.
 
-Receipt/watermark states: the platform stores a global `reserved_high_water`
-and `applied_watermark` plus bounded result bytes (status + body) in one atomic
-record write (latest 256 receipts or 24h). Four responses are distinct:
-done+receipt returns the exact bytes without execution; a receipt evicted by
-that bound, or applied<seq<=reserved without a receipt, returns 409
-next_request_seq so the client resynchronises instead of replaying the old
-sequence (the reserved case was not executed); seq>reserved is normal. A same
-key+seq with a different digest is a clone/forgery conflict, never a resync
-signal. The 409 value is above both watermarks so a retry cannot collide with
-an already-reserved request.
+Receipt/watermark decision table: the platform stores a global
+`reserved_high_water` and `applied_watermark` plus bounded result bytes
+(status + body) in one atomic record write (latest 256 receipts or 24h). The
+outcome is decided in this order for the request key and sequence:
+
+  seq <= applied, same key+seq+digest, receipt present
+      -> done, return the stored bytes without execution
+  seq <= applied, same key+seq, different digest
+      -> clone/forgery conflict (AC-11), never 409 resync, never execute
+  seq <= applied, receipt missing/evicted/uncomparable
+      -> request_outcome_unknown (503), never 409 and never an automatic retry
+  applied < seq <= reserved, no live in-flight record
+      -> 409 next_request_seq (the sequence was not executed)
+  seq > reserved
+      -> normal reserve, persist in-flight, then execute
+
+Server serialization is per (probe_id,key_id): from reserve/Begin to
+Complete/resolved there is at most one unresolved request. A second request for
+the same key, regardless of a different sequence or the same seq+digest, gets
+503 request_in_progress with Retry-After before it executes or mutates a
+watermark or receipt. The in-flight state exists only as the persistent record
+with `owner` (process/boot token) plus `started_at`; no in-memory lock defines
+liveness. The lease is at most the request-handling timeout plus margin:
+20 seconds timeout + 10 seconds margin = 30 seconds. A non-current owner or an
+expired lease is converged to request_outcome_unknown before a new sequence is
+accepted, and a process restart performs that convergence before serving any
+new sequence. The applied watermark is monotonic. Only the active signing key
+may create new requests; a retiring key is limited to verifying already
+in-flight work during its overlap. A 409 carries a next_request_seq above both
+watermarks so the retry cannot collide; the client automatically retries only
+that 409 once and never retries 503 busy or 503 unknown.
 
 Idempotency/N16: the global durable high-water is checked first across all
 keys. Only the same key_id + same request_seq + same canonical request digest
 is an idempotent retry and returns the prior receipt without executing again.
 A different key reusing that seq is a monotonicity violation, not an idempotent
-retry; a different digest for the same key is also 409 with next_request_seq.
-key_id is part of the signed canonical bytes. The client durably advances its
-high-water to next_request_seq and retries exactly once; an older seq is still
-a replay rejection.
+retry; a different digest for the same key is a clone/forgery conflict (AC-11),
+never a resync signal. key_id is part of the signed canonical bytes. The client
+durably advances its high-water to next_request_seq on a 409 and retries exactly
+once; an older seq is still a replay rejection.
 
 Fixed verification order (first failure wins):
   TLS -> size -> credential state -> time/seq -> body hash -> signature ->
-  rate limit -> endpoint authorization -> strict parse
+  active-key phase -> rate limit -> endpoint authorization -> strict parse
 
 7. TLS
 
@@ -417,8 +440,10 @@ Go package: poc/probe-control/internal/probeid
 CLI:        poc/probe-control/cmd/probe-enroll
 Tests:      internal/probeid/*_test.go, including
             TestAcceptanceAC01ToAC24, the verifier negative matrix,
-            sequence restart/concurrency, cross-key seq rejection and N16
-            same-key idempotent/409 retry, token single-use/expiry/concurrent
+            sequence restart/concurrency, the five-state receipt/watermark
+            decision table, per-key in-flight serialization and lease expiry,
+            cross-key seq rejection and N16 same-key idempotent retry, token
+            single-use/expiry/concurrent
             double-spend, audit fail-closed, rotation 31-day-old-key overlap,
             D-a expiry-to-stable/late-ACK rejection, D-b rollback tolerance and
             in-process monotonic window, D-d signed installed ACK/switch

@@ -11,6 +11,7 @@ package probeid
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Code is a stable machine-readable probe identity failure code. It is kept
@@ -113,6 +114,16 @@ func CodeOf(err error) Code {
 		return target.Code
 	}
 	return ""
+}
+
+// HTTPRetryAfter returns the server Retry-After for a busy in-flight request,
+// or zero when the error is not a busy signal.
+func HTTPRetryAfter(err error) time.Duration {
+	var busy *InProgressError
+	if errors.As(err, &busy) {
+		return busy.RetryAfter
+	}
+	return 0
 }
 
 // SeqConflictError is the N16 conflict: the same sequence was already used for
