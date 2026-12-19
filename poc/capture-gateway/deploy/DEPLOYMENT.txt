@@ -913,5 +913,8 @@ whole set and restore the last known-good ledger; deletion of any generation
 file is unsupported, so never edit or delete one generation by hand. At the
 deployment retention threshold, back up the whole set and restore the whole set
 or perform a formal reset/rebuild; `audit-repair` only rotates/validates, it
-does not archive or delete sealed generations. The full contract, the minimal AC set and the
+does not archive or delete sealed generations. In single-writer steady state
+Append does not grow with total history; any external identity change triggers
+one full-chain validation, and cross-instance interleaving is only a safety net
+that pays one full read per external change. The full contract, the minimal AC set and the
 R1..R18/N1..N16 matrices are in poc/probe-control/S1-CONTROL-TRANSPORT.txt.

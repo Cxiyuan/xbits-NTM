@@ -342,12 +342,13 @@ continues the previous generation's hash chain, and restart validates the whole
 chain. Each generation is capped at 4 MiB at write time: Append pre-rotates
 when the normalized event bytes plus a bounded reserve would cross the cap, and
 Open rotates an already-over-limit active file. Read validation keeps a 16 KiB
-generation margin so a legacy over-limit append is still readable; normal
-appends use the in-memory tail built at Open instead of re-reading every
-generation; the tail cache is bound to the active file's device+inode, size,
-mtime and ctime, and any active-identity change triggers one bounded full-chain
-validation (chmod/chown/rsync touching ctime only causes a re-read, not a hard
-error). A change to the sealed-generation set (generation count, oldest/newest
+generation margin so a legacy over-limit append is still readable. In
+single-writer steady state Append uses the in-memory tail built at Open and its
+cost does not grow with total history. Any external identity change - active
+size/device/inode/mtime/ctime or the sealed-generation set - triggers one
+bounded full-chain validation; chmod/chown/rsync touching ctime only causes a
+re-read, not a hard error. Cross-instance interleaved writes are only a safety
+net, not a performance path: each external change costs one full read. A change to the sealed-generation set (generation count, oldest/newest
 sealed inode+size+mtime) is a hard pre-write error `audit: generation_set_changed`
 because the retained prefix is gone; no byte is written and the tail does not
 advance. This is a consistency check, not tamper-proofing: an in-place rewrite
@@ -360,8 +361,9 @@ up the whole generation set, then restore the whole set or perform a formal
 reset/rebuild of the ledger; `audit-repair` only rotates an over-limit active
 generation and validates the cross-generation chain, it does not archive or
 delete sealed generations. Open/ReadAll cost grows linearly with total history
-(12,186 events was about 227 ms in the reference run); Append is unaffected by
-history size because it uses the tail. A crashed rotation may leave `.rotate-tmp-*` (0600 root);
+(reference: 12,186 events about 227 ms); single-writer Append does not grow with
+history because it uses the tail, while cross-instance interleaving pays one
+full read per external change. A crashed rotation may leave `.rotate-tmp-*` (0600 root);
 it is never read as a ledger generation and Open/rotate removes it. Event types
 emitted by this version:
 
