@@ -430,6 +430,16 @@ block below, so an endpoint can only be exempted by listing it here.
   ctime for every generation), so a middle generation replaced by a new inode,
   or with changed mtime/ctime, is detected. A changed digest is a hard pre-write
   `audit: generation_set_changed` with no write and no tail advance.
+  Operator rule: do not chmod/chown/utimensat a sealed
+  `probe-identity-audit.jsonl.N` generation and do not rewrite one in place,
+  even with the mtime restored; each of those changes the sealed ctime, which
+  the recorded digest covers, so the stored digest goes stale and the next
+  directory-identity change fails closed with the same
+  `generation_set_changed` error. After that error every Append fails closed
+  until the service restarts or another writer re-derives the tail; recover by
+  restarting the service, or run
+  `probe-enroll audit-repair --dir /var/lib/xbits-ntm/control` first to confirm
+  the preserved set still validates, then restart.
   Steady-state Append stats only the active file and directory; cross-instance
   interleaving is a safety net and costs one full read per external change. This is a consistency check, not tamper-proofing. A crashed rotation
   may leave `.rotate-tmp-*` (0600 root); it is never read as a ledger generation
