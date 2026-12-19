@@ -174,7 +174,7 @@ type failingCommitRepository struct {
 }
 
 func (r *failingCommitRepository) Update(ctx context.Context, fn func(Tx) error) error {
-	candidate := cloneMemoryState(r.memoryRepository.state)
+	candidate := cloneMemoryState(r.state)
 	if err := fn(&memoryTx{state: &candidate, writable: true}); err != nil {
 		return err
 	}
