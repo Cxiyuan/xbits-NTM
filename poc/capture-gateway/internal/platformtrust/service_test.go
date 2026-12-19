@@ -747,3 +747,50 @@ func TestLegacyKeyAuditRetriesUntilRecorded(t *testing.T) {
 		t.Fatalf("legacy audit calls = %d, want 1", audits)
 	}
 }
+
+func TestRetryLedgerIdempotenceSkipsAlreadyAuditedSeq(t *testing.T) {
+	now := time.Now().UTC()
+	var events []AuditEvent
+	service, _ := NewService(Options{
+		TrustPath:      filepath.Join(t.TempDir(), "trust.json"),
+		IntentPath:     filepath.Join(t.TempDir(), "apply.json"),
+		SettingsIPPath: filepath.Join(mkSettingsDir(t), "platform-ip"),
+		LastApplyPath:  filepath.Join(t.TempDir(), "last-apply.json"),
+		Auditor:        func(event AuditEvent) error { events = append(events, event); return nil },
+		AuditContains:  func(seq string) (bool, error) { return seq == "seq-1", nil },
+	})
+	document := platform.SettingsIPDocument{
+		State: "set", IP: testPlatformIP, UpdatedAt: now, UpdatedBy: "operator",
+		PendingResultAudit: &platform.PendingResultAudit{Seq: "seq-1", OldIP: "", NewIP: testPlatformIP, Actor: "operator", Requested: now},
+	}
+	if err := service.writeDocument(document); err != nil {
+		t.Fatalf("write document: %v", err)
+	}
+	if err := service.retryPendingResultAudit(); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("already-audited seq appended again: %+v", events)
+	}
+	document, err := platform.ReadSettingsIPDocument(service.settingsIPPath)
+	if err != nil || document.PendingResultAudit != nil {
+		t.Fatalf("pending not cleared: %+v err=%v", document, err)
+	}
+}
+
+func TestBoundStatusKeepsCorruptDocumentError(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	trust, _ := platform.New(testPlatformIP, cert, now, "operator")
+	if err := platform.WriteAtomic(service.trustPath, trust, platform.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write trust: %v", err)
+	}
+	if err := os.WriteFile(service.settingsIPPath, []byte("not-json"), 0o640); err != nil {
+		t.Fatalf("corrupt document: %v", err)
+	}
+	status := service.Status()
+	if !status.Bound || status.LastError == "" {
+		t.Fatalf("bound/corrupt status = %+v", status)
+	}
+}

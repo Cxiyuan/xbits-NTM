@@ -241,9 +241,10 @@ func run() error {
 
 	consoleService := buildConsoleService(rootContext, logger)
 	trustService, trustErr := platformtrust.NewService(platformtrust.Options{
-		TrustPath:  platformtrust.TrustPathDefault,
-		IntentPath: platformtrust.IntentPathDefault,
-		ProbePort:  platformtrust.ProbePortFromEnv(os.LookupEnv),
+		TrustPath:     platformtrust.TrustPathDefault,
+		IntentPath:    platformtrust.IntentPathDefault,
+		ProbePort:     platformtrust.ProbePortFromEnv(os.LookupEnv),
+		AuditContains: consoleService.ContainsPlatformTrustAudit,
 		Auditor: func(event platformtrust.AuditEvent) error {
 			return consoleService.RecordPlatformTrustAudit(consoleauth.AuditEvent{
 				Action:     event.Action,
@@ -463,6 +464,9 @@ func initializePlatformSettingsIP(ctx context.Context, logger *slog.Logger, sett
 		// Never delete the authoritative saved-IP document on a store failure.
 		logger.Error("settings store is unreadable; platform_ip is unchanged and egress fails closed", "error", err)
 		return
+	}
+	if err := trustService.RetryPendingResultAudit(); err != nil {
+		logger.Error("platform saved-IP pending result audit could not be retried", "error", err)
 	}
 	status := trustService.Status()
 	switch status.SettingsPlatformIPState {

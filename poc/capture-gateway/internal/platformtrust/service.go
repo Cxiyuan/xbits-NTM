@@ -145,6 +145,7 @@ type Options struct {
 	ProbePort      int
 	Probe          func(context.Context, string, int) (*x509.Certificate, error)
 	Auditor        Auditor
+	AuditContains  func(seq string) (bool, error)
 	Now            func() time.Time
 }
 
@@ -158,17 +159,19 @@ type Service struct {
 	probePort      int
 	probe          func(context.Context, string, int) (*x509.Certificate, error)
 	auditor        Auditor
+	auditContains  func(seq string) (bool, error)
 	now            func() time.Time
 
-	mu               sync.Mutex
-	pending          map[string]observation
-	lastProbe        time.Time
-	lastProbeBy      map[string]time.Time
-	lastErr          string
-	lastApplied      string
-	settingsDirErr   error
-	settingsMu       sync.Mutex
-	legacyKeyAudited bool
+	mu                  sync.Mutex
+	pending             map[string]observation
+	lastProbe           time.Time
+	lastProbeBy         map[string]time.Time
+	lastErr             string
+	lastApplied         string
+	settingsDirErr      error
+	settingsMu          sync.Mutex
+	legacyKeyAudited    bool
+	legacyAuditInFlight bool
 }
 
 // NewService validates the fixed paths and returns the trust service.
@@ -243,6 +246,7 @@ settingsDirReady:
 		probePort:      probePort,
 		probe:          probe,
 		auditor:        options.Auditor,
+		auditContains:  options.AuditContains,
 		now:            now,
 		pending:        make(map[string]observation),
 		lastProbeBy:    make(map[string]time.Time),
@@ -285,6 +289,7 @@ func (s *Service) Status() Status {
 		s.recordApplyResult(status.ApplyOutcome, status.ApplyIntentSHA256)
 		return status
 	}
+	carriedLastError := status.LastError
 	savedIP := status.SettingsPlatformIP
 	savedState := status.SettingsPlatformIPState
 	savedAt := status.SettingsPlatformIPUpdatedAt
@@ -308,6 +313,9 @@ func (s *Service) Status() Status {
 	}
 	if s.settingsDirErr != nil {
 		status.LastError = s.settingsDirErr.Error()
+	}
+	if carriedLastError != "" {
+		status.LastError = carriedLastError
 	}
 	status.SettingsPlatformIP = savedIP
 	status.SettingsPlatformIPState = savedState
@@ -435,10 +443,8 @@ func (s *Service) SyncSettingsIP(_ string) error {
 	return nil
 }
 
-// DisableSettingsIP removes the document (missing = unset, fail-closed).
-func (s *Service) DisableSettingsIP() {
-	_ = os.Remove(s.settingsIPPath)
-}
+// RetryPendingResultAudit retries a persisted result audit (startup/next save).
+func (s *Service) RetryPendingResultAudit() error { return s.retryPendingResultAudit() }
 
 // BackfillNeeded reports whether the one-time upgrade backfill is allowed: the
 // document is unset and a trust record is bound.
@@ -471,8 +477,18 @@ func (s *Service) retryPendingResultAudit() error {
 	}
 	pending := document.PendingResultAudit
 	if pending.AuditedAt == nil {
-		if err := s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: pending.Actor, Details: map[string]any{"old_platform_ip": pending.OldIP, "new_platform_ip": pending.NewIP, "seq": pending.Seq, "retry": true}}); err != nil {
-			return err
+		alreadyAudited := false
+		if s.auditContains != nil {
+			exists, err := s.auditContains(pending.Seq)
+			if err != nil {
+				return err
+			}
+			alreadyAudited = exists
+		}
+		if !alreadyAudited {
+			if err := s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: pending.Actor, Details: map[string]any{"old_platform_ip": pending.OldIP, "new_platform_ip": pending.NewIP, "seq": pending.Seq, "retry": true}}); err != nil {
+				return err
+			}
 		}
 		now := s.now().UTC()
 		pending.AuditedAt = &now
@@ -545,16 +561,18 @@ func (s *Service) SaveSettingsIP(_ context.Context, actor, platformIP string) er
 // RecordLegacyKeyIgnored audits tolerance of a legacy stored platform_ip key.
 func (s *Service) RecordLegacyKeyIgnored(_ context.Context) {
 	s.mu.Lock()
-	if s.legacyKeyAudited {
+	if s.legacyKeyAudited || s.legacyAuditInFlight {
 		s.mu.Unlock()
 		return
 	}
+	s.legacyAuditInFlight = true
 	s.mu.Unlock()
-	if err := s.audit(AuditEvent{Action: "platform_trust_ip_legacy_key_ignored", Outcome: "succeeded", Actor: "system", Details: map[string]any{"source": "stored-settings"}}); err != nil {
-		return
-	}
+	err := s.audit(AuditEvent{Action: "platform_trust_ip_legacy_key_ignored", Outcome: "succeeded", Actor: "system", Details: map[string]any{"source": "stored-settings"}})
 	s.mu.Lock()
-	s.legacyKeyAudited = true
+	s.legacyAuditInFlight = false
+	if err == nil {
+		s.legacyKeyAudited = true
+	}
 	s.mu.Unlock()
 }
 

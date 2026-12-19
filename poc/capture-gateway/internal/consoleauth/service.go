@@ -458,6 +458,15 @@ func (s *Service) RecordPlatformTrustAudit(event AuditEvent) error {
 	return s.recordAudit(event)
 }
 
+// ContainsPlatformTrustAudit exposes the ledger's (action, seq) idempotence
+// check to the platform trust service.
+func (s *Service) ContainsPlatformTrustAudit(seq string) (bool, error) {
+	if s.audit == nil {
+		return false, ErrAuditUnavailable
+	}
+	return s.audit.ContainsPlatformTrustSucceeded(seq)
+}
+
 func (s *Service) recordAudit(event AuditEvent) error {
 	if s.audit == nil || !s.audit.Ready() {
 		slog.Error("console audit ledger is unavailable", "action", event.Action)

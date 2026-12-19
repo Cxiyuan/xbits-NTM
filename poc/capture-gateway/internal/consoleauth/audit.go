@@ -306,3 +306,37 @@ func splitLines(raw []byte) [][]byte {
 	}
 	return lines
 }
+
+// ContainsPlatformTrustSucceeded reports whether a successful platform trust
+// save event with this seq is already present. Used to make result-audit
+// retries idempotent; it reads the verified chain under the ledger lock.
+func (l *Ledger) ContainsPlatformTrustSucceeded(seq string) (bool, error) {
+	if l == nil || !l.Ready() {
+		return false, ErrAuditUnavailable
+	}
+	found := false
+	err := l.withLock(func() error {
+		raw, err := os.ReadFile(l.path)
+		if err != nil {
+			return err
+		}
+		for _, line := range splitLines(raw) {
+			if len(line) == 0 {
+				continue
+			}
+			var record auditRecord
+			if err := json.Unmarshal(line, &record); err != nil {
+				return err
+			}
+			if record.Action != "platform_trust_ip_saved" || record.Outcome != "succeeded" {
+				continue
+			}
+			if value, ok := record.Details["seq"]; ok && fmt.Sprint(value) == seq {
+				found = true
+				return nil
+			}
+		}
+		return nil
+	})
+	return found, err
+}
