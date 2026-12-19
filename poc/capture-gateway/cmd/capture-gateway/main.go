@@ -275,6 +275,9 @@ func run() error {
 		NormalizationDerivedFunc: service.NormalizationDerivedInfo,
 		SystemInfoValue:          settings.RuntimeInfoFromConfig(cfg, os.LookupEnv),
 		PlatformTrustFunc:        func() settings.PlatformTrustStatus { return platformTrustStatus(trustService.Status()) },
+		PlatformLegacyKeyIgnoredFunc: func(ctx context.Context) {
+			trustService.RecordLegacyKeyIgnored(ctx)
+		},
 	}, settings.NewKafkaConnectivityTester(2*time.Second, platformtrust.TrustPathDefault))
 	defer func() { _ = settingsService.Close() }()
 	initializePlatformSettingsIP(rootContext, logger, settingsService, trustService)

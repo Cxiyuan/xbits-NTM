@@ -157,14 +157,15 @@ type Service struct {
 	auditor        Auditor
 	now            func() time.Time
 
-	mu             sync.Mutex
-	pending        map[string]observation
-	lastProbe      time.Time
-	lastProbeBy    map[string]time.Time
-	lastErr        string
-	lastApplied    string
-	settingsDirErr error
-	settingsMu     sync.Mutex
+	mu               sync.Mutex
+	pending          map[string]observation
+	lastProbe        time.Time
+	lastProbeBy      map[string]time.Time
+	lastErr          string
+	lastApplied      string
+	settingsDirErr   error
+	settingsMu       sync.Mutex
+	legacyKeyAudited bool
 }
 
 // NewService validates the fixed paths and returns the trust service.
@@ -518,6 +519,20 @@ func (s *Service) BackfillNeeded(string) (string, bool) {
 		return "", false
 	}
 	return status.PlatformIP, true
+}
+
+// RecordLegacyKeyIgnored audits the one-time tolerance of a legacy stored
+// platform_ip key. The key is ignored; the saved value remains authoritative in
+// its separate state document.
+func (s *Service) RecordLegacyKeyIgnored(ctx context.Context) {
+	s.mu.Lock()
+	if s.legacyKeyAudited {
+		s.mu.Unlock()
+		return
+	}
+	s.legacyKeyAudited = true
+	s.mu.Unlock()
+	_ = s.audit(AuditEvent{Action: "platform_trust_ip_legacy_key_ignored", Outcome: "succeeded", Actor: "system", Details: map[string]any{"source": "stored-settings"}})
 }
 
 // RecordBackfill audits a one-time backfill from the trust record.
