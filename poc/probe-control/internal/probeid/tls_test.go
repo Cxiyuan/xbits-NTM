@@ -1,18 +1,16 @@
 package probeid
 
 import (
-	"strings"
 	"testing"
 )
 
-func TestPinnedTLSConfigRequiresValidPin(t *testing.T) {
-	if _, err := PinnedTLSConfig("", nil); CodeOf(err) != CodeTLSPinInvalid {
-		t.Fatalf("empty pin code = %q", CodeOf(err))
+func TestPlatformTLSConfigRequiresPlatformIP(t *testing.T) {
+	for _, value := range []string{"", "platform.example", "127.0.0.1", "::1"} {
+		if _, err := PlatformTLSConfig(value); err == nil {
+			t.Fatalf("invalid platform IP %q accepted", value)
+		}
 	}
-	if _, err := PinnedTLSConfig(strings.Repeat("z", 64), nil); CodeOf(err) != CodeTLSPinInvalid {
-		t.Fatalf("bad pin code = %q", CodeOf(err))
-	}
-	if _, err := PinnedTLSConfig(strings.Repeat("0", 64), nil); err != nil {
+	if _, err := PlatformTLSConfig(testPlatformIP); err != nil {
 		t.Fatal(err)
 	}
 }

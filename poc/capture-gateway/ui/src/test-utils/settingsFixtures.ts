@@ -133,6 +133,8 @@ export function platformStateFixture(
     applied_at: TIMESTAMP,
     last_error: null,
     default_port: 9092,
+    platform_ip: null,
+    platform_ip_updated_at: null,
     health: {
       state: 'CONNECTED',
       checked_at: TIMESTAMP,
@@ -373,6 +375,8 @@ export function uninitializedPlatformStateFixture(): PlatformSettingsState {
     applied_at: null,
     last_error: null,
     default_port: 9092,
+    platform_ip: null,
+    platform_ip_updated_at: null,
     health: {
       state: 'UNKNOWN',
       checked_at: null,

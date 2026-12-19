@@ -90,9 +90,9 @@ type EnrollmentClient struct {
 }
 
 // NewEnrollmentClient builds an HTTPS-only client. tlsConfig must come from
-// PinnedTLSConfig; a nil config is refused so there is no plaintext fallback.
+// PlatformTLSConfig; a nil config is refused so there is no plaintext fallback.
 func NewEnrollmentClient(rawURL string, tlsConfig *tls.Config) (*EnrollmentClient, error) {
-	if err := requirePinnedTLSConfig(tlsConfig); err != nil {
+	if err := requirePlatformTLSConfig(tlsConfig); err != nil {
 		return nil, err
 	}
 	base, err := ParseHTTPSBaseURL(rawURL)

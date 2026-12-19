@@ -20,7 +20,7 @@ const (
 )
 
 // ClientConfig builds an outbound-only control client. TLSConfig is mandatory
-// and must be produced by PinnedTLSConfig.
+// and must be produced by PlatformTLSConfig.
 type ClientConfig struct {
 	BaseURL   string
 	TLSConfig *tls.Config
@@ -50,7 +50,7 @@ type Client struct {
 
 // NewClient validates the configuration and builds the pinned HTTPS client.
 func NewClient(cfg ClientConfig) (*Client, error) {
-	if err := requirePinnedTLSConfig(cfg.TLSConfig); err != nil {
+	if err := requirePlatformTLSConfig(cfg.TLSConfig); err != nil {
 		return nil, err
 	}
 	base, err := ParseHTTPSBaseURL(cfg.BaseURL)

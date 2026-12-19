@@ -2,7 +2,6 @@ package probeid
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,13 +14,7 @@ import (
 func newEnrollmentClientFor(t *testing.T, server *httptest.Server, handler http.Handler) *EnrollmentClient {
 	t.Helper()
 	server.Config.Handler = handler
-	cert := server.Certificate()
-	roots := x509.NewCertPool()
-	roots.AddCert(cert)
-	tlsCfg, err := PinnedTLSConfig(leafDERPin(t, cert), roots)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tlsCfg := platformTLSConfigForServer(t, server)
 	c, err := NewEnrollmentClient(server.URL, tlsCfg)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +53,7 @@ func TestEnrollmentApprovedConsumesTokenWithoutChangingBinding(t *testing.T) {
 			ApprovedAt: formatTimestamp(testNow), ExpiresAt: formatTimestamp(testNow.Add(24 * 365 * time.Hour)),
 		})
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c := newEnrollmentClientFor(t, server, handler)
 	dir := t.TempDir()
@@ -122,7 +115,7 @@ func TestEnrollmentApprovedCurrentPendingRejectedKeepsLastValid(t *testing.T) {
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewEncoder(w).Encode(EnrollmentResponse{ProbeID: b.ProbeID, KeyID: b.KeyID, Status: status})
 			})
-			server := httptest.NewTLSServer(handler)
+			server := newPlatformTLSTestServer(t, handler)
 			defer server.Close()
 			c := newEnrollmentClientFor(t, server, handler)
 			dir := t.TempDir()
@@ -169,7 +162,7 @@ func TestEnrollmentExpiredLocalTokenFailsClosed(t *testing.T) {
 			ApprovedAt: formatTimestamp(testNow), ExpiresAt: formatTimestamp(testNow.Add(time.Hour)),
 		})
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c := newEnrollmentClientFor(t, server, handler)
 	dir := t.TempDir()
@@ -209,7 +202,7 @@ func TestEnrollmentPendingAndRejectedDoNotApprove(t *testing.T) {
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewEncoder(w).Encode(EnrollmentResponse{ProbeID: b.ProbeID, KeyID: b.KeyID, Status: status})
 			})
-			server := httptest.NewTLSServer(handler)
+			server := newPlatformTLSTestServer(t, handler)
 			defer server.Close()
 			c := newEnrollmentClientFor(t, server, handler)
 			resp, err := c.Enroll(context.Background(), req)
@@ -243,7 +236,7 @@ func TestEnrollmentTokenErrorMapping(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
-			server := httptest.NewTLSServer(handler)
+			server := newPlatformTLSTestServer(t, handler)
 			defer server.Close()
 			c := newEnrollmentClientFor(t, server, handler)
 			if _, err := c.Enroll(context.Background(), req); CodeOf(err) != tc.code {
@@ -262,7 +255,7 @@ func TestEnrollmentAuditFailureDoesNotConsumeToken(t *testing.T) {
 			ApprovedAt: formatTimestamp(testNow), ExpiresAt: formatTimestamp(testNow.Add(time.Hour)),
 		})
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c := newEnrollmentClientFor(t, server, handler)
 	dir := t.TempDir()
@@ -333,7 +326,7 @@ func TestEnrollmentPlatformTrustRemoval403KeepsBinding(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":"probe_trust_removed"}`))
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c := newEnrollmentClientFor(t, server, handler)
 	dir := t.TempDir()
@@ -392,10 +385,10 @@ func TestEnrollmentApprovedCurrentTransportErrorsAreNotSwallowed(t *testing.T) {
 			var server *httptest.Server
 			var c *EnrollmentClient
 			if tc.handler != nil {
-				server = httptest.NewTLSServer(tc.handler)
+				server = newPlatformTLSTestServer(t, tc.handler)
 				c = newEnrollmentClientFor(t, server, tc.handler)
 			} else {
-				server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+				server = newPlatformTLSTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 				c = newEnrollmentClientFor(t, server, server.Config.Handler)
 				server.Close()
 			}
@@ -463,7 +456,7 @@ func TestEnrollmentApprovedUnsignedDoesNotSaveBinding(t *testing.T) {
 			ApprovedAt: formatTimestamp(testNow), ExpiresAt: formatTimestamp(testNow.Add(time.Hour)),
 		})
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c := newEnrollmentClientFor(t, server, handler)
 	dir := t.TempDir()

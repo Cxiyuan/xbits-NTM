@@ -161,7 +161,7 @@ func TestExpiredCertificateStillRejected(t *testing.T) {
 }
 
 func TestPlaintextEndpointRejected(t *testing.T) {
-	verifier, err := NewVerifier("127.0.0.1")
+	verifier, err := NewVerifier("203.0.113.5")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,10 @@ func TestPlaintextEndpointRejected(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err := verifier.DialTLSContext(ctx, "tcp", listener.Addr().String()); err == nil {
+	verifier.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
+	}
+	if _, err := verifier.DialTLSContext(ctx, "tcp", "203.0.113.5:443"); err == nil {
 		t.Fatal("plaintext/non-TLS endpoint must fail")
 	}
 }
@@ -242,10 +245,14 @@ type serverHandshakeResult struct {
 }
 
 func startTLSHandshakeAcceptor(t *testing.T, certificate tls.Certificate, connections int) (net.Listener, <-chan serverHandshakeResult) {
+	return startTLSHandshakeAcceptorVersion(t, certificate, connections, tls.VersionTLS12)
+}
+
+func startTLSHandshakeAcceptorVersion(t *testing.T, certificate tls.Certificate, connections int, maxVersion uint16) (net.Listener, <-chan serverHandshakeResult) {
 	t.Helper()
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
 		MinVersion:   tls.VersionTLS12,
-		MaxVersion:   tls.VersionTLS12,
+		MaxVersion:   maxVersion,
 		Certificates: []tls.Certificate{certificate},
 	})
 	if err != nil {
@@ -317,6 +324,54 @@ func TestSessionResumptionAfterPlatformIPChangeFails(t *testing.T) {
 	}
 	if secondResult.appBytes != 0 {
 		t.Fatalf("failed resumed session sent %d application bytes", secondResult.appBytes)
+	}
+}
+
+func TestTLS13SessionResumptionPositive(t *testing.T) {
+	certificate := testCertificate(t, []net.IP{net.ParseIP("10.0.0.5")}, nil, "platform", time.Time{}, time.Time{})
+	listener, results := startTLSHandshakeAcceptorVersion(t, certificate, 2, tls.VersionTLS13)
+	defer func() { _ = listener.Close() }()
+	cache := tls.NewLRUClientSessionCache(4)
+	verifier, _ := NewVerifier("10.0.0.5")
+	dial := func() (*tls.Conn, error) {
+		config := verifier.TLSConfig()
+		config.ClientSessionCache = cache
+		config.MinVersion = tls.VersionTLS13
+		config.MaxVersion = tls.VersionTLS13
+		raw, err := net.Dial("tcp", listener.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		client := tls.Client(raw, config)
+		if err := client.Handshake(); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+		return client, nil
+	}
+	first, err := dial()
+	if err != nil {
+		t.Fatalf("first TLS1.3 handshake: %v", err)
+	}
+	if _, err := first.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]byte, 1)
+	_ = first.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	_, _ = first.Read(buffer)
+	firstResult := <-results
+	if firstResult.err != nil {
+		t.Fatalf("first server handshake: %v", firstResult.err)
+	}
+	_ = first.Close()
+	second, err := dial()
+	if err != nil {
+		t.Fatalf("second TLS1.3 handshake: %v", err)
+	}
+	_ = second.Close()
+	secondResult := <-results
+	if secondResult.err != nil || !secondResult.resumed {
+		t.Fatalf("TLS1.3 session was not resumed: %+v", secondResult)
 	}
 }
 

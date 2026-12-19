@@ -1225,7 +1225,7 @@ jobs:
           # ../api/openapi.yaml. Both the check and the manifest pin that frozen
           # 0.4.1 file and hash so the artifact can never be mislabelled.
           contract_version="0.4.1"
-          contract_sha256="370f60de6dc2c50f401392b916e0ebf30cfd1b978ddd4cca0725dd58596cd76a"
+          contract_sha256="6e5efeef024e92901997a65d7a1b6178349661ae5707d7be703fa45b75b4cb61"
           openapi_sha256="$(sha256sum ../harness/ui/contracts/openapi-v0.4.1.yaml | awk '{print $1}')"
           if [[ "$openapi_sha256" != "$contract_sha256" ]]; then
             echo "::error::harness/ui/contracts/openapi-v0.4.1.yaml drifted from the frozen v0.4.1 contract"
@@ -1297,7 +1297,7 @@ jobs:
               "contract": {
                   "name": "capture-gateway-interface",
                   "version": "0.4.1",
-                  "openapi_sha256": "370f60de6dc2c50f401392b916e0ebf30cfd1b978ddd4cca0725dd58596cd76a",
+                  "openapi_sha256": "6e5efeef024e92901997a65d7a1b6178349661ae5707d7be703fa45b75b4cb61",
               },
           }
           pathlib.Path("dist/manifest.json").write_text(

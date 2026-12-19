@@ -42,19 +42,12 @@ type operationRecord struct {
 	LastError       *OperationError
 }
 
-type platformIPRecord struct {
-	IP        string
-	UpdatedAt time.Time
-	UpdatedBy string
-}
-
 type storeState struct {
 	Ready            bool
 	SchemaVersion    *int
 	MigrationVersion *int
 	Categories       map[Category]categoryRecord
 	FieldStates      map[Category][]fieldStateRecord
-	PlatformIP       *platformIPRecord
 }
 
 type Repository interface {
@@ -75,8 +68,6 @@ type Tx interface {
 	SaveFieldStates(context.Context, Category, []fieldStateRecord) error
 	GetOperation(context.Context, string) (operationRecord, bool, error)
 	GetOperationByIdempotencyKey(context.Context, string) (operationRecord, bool, error)
-	GetPlatformIP(context.Context) (platformIPRecord, bool, error)
-	SavePlatformIP(context.Context, platformIPRecord) error
 	InsertOperation(context.Context, operationRecord) error
 	SaveOperation(context.Context, operationRecord) error
 	SupersedeInFlight(context.Context, Category, string, time.Time) ([]string, error)
@@ -96,7 +87,6 @@ type memoryState struct {
 	fieldStates      map[Category][]fieldStateRecord
 	operations       map[string]operationRecord
 	idempotency      map[string]string
-	platformIP       *platformIPRecord
 }
 
 func NewMemoryRepository() *memoryRepository {
@@ -128,7 +118,6 @@ func (m *memoryRepository) ReadState(context.Context) (storeState, error) {
 		MigrationVersion: &migrationVersion,
 		Categories:       make(map[Category]categoryRecord, len(m.state.categories)),
 		FieldStates:      make(map[Category][]fieldStateRecord, len(m.state.fieldStates)),
-		PlatformIP:       clonePlatformIPRecord(m.state.platformIP),
 	}
 	for category, record := range m.state.categories {
 		state.Categories[category] = cloneCategoryRecord(record)
@@ -217,29 +206,6 @@ func (m *memoryRepository) Update(_ context.Context, fn func(Tx) error) error {
 }
 
 func (m *memoryRepository) Close() error { return nil }
-
-func (t *memoryTx) GetPlatformIP(context.Context) (platformIPRecord, bool, error) {
-	if t.state.platformIP == nil {
-		return platformIPRecord{}, false, nil
-	}
-	return *clonePlatformIPRecord(t.state.platformIP), true, nil
-}
-
-func (t *memoryTx) SavePlatformIP(_ context.Context, record platformIPRecord) error {
-	if err := t.ensureWritable(); err != nil {
-		return err
-	}
-	t.state.platformIP = clonePlatformIPRecord(&record)
-	return nil
-}
-
-func clonePlatformIPRecord(record *platformIPRecord) *platformIPRecord {
-	if record == nil {
-		return nil
-	}
-	copied := *record
-	return &copied
-}
 
 // attachOperation is a deterministic test helper for exercising stale
 // in-flight operations and supersede semantics.
@@ -518,7 +484,6 @@ func cloneMemoryState(source memoryState) memoryState {
 		fieldStates:      make(map[Category][]fieldStateRecord, len(source.fieldStates)),
 		operations:       make(map[string]operationRecord, len(source.operations)),
 		idempotency:      make(map[string]string, len(source.idempotency)),
-		platformIP:       clonePlatformIPRecord(source.platformIP),
 	}
 	for key, record := range source.categories {
 		result.categories[key] = cloneCategoryRecord(record)

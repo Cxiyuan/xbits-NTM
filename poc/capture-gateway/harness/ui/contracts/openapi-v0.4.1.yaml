@@ -786,6 +786,16 @@ paths:
           application/json:
             schema: {$ref: "#/components/schemas/PlatformSettingsInput"}
       responses:
+        "200":
+          description: >-
+            A platform_ip-only body saved the IP literal synchronously. The
+            response is effective only after the single authority file was
+            atomically replaced and fsynced; effective_at is the durable
+            replacement time. No revision, operation, field state or pending
+            apply state is created.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PlatformIPState"}
         "202":
           description: >-
             Settings change accepted. If the returned state is already terminal
@@ -2957,6 +2967,12 @@ components:
       additionalProperties: false
       required: [kafka_brokers]
       properties:
+        platform_ip:
+          type: string
+          description: >-
+            Optional platform egress IP literal. Send it alone (including an
+            empty string to clear) to save or clear the single authority file;
+            a body that mixes platform_ip with kafka_brokers is rejected.
         kafka_brokers:
           type: array
           minItems: 1
@@ -2978,6 +2994,14 @@ components:
           maxItems: 16
           uniqueItems: true
           items: {$ref: "#/components/schemas/KafkaBrokerEndpoint"}
+    PlatformIPState:
+      type: object
+      additionalProperties: false
+      required: [platform_ip, platform_ip_updated_at, effective_at]
+      properties:
+        platform_ip: {type: string, description: Canonical IPv4 or IPv6 literal; empty means cleared.}
+        platform_ip_updated_at: {$ref: "#/components/schemas/Timestamp"}
+        effective_at: {$ref: "#/components/schemas/Timestamp"}
 
     CaptureSettings:
       type: object
@@ -3159,7 +3183,7 @@ components:
     PlatformSettingsState:
       type: object
       additionalProperties: false
-      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health]
+      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health, platform_ip, platform_ip_updated_at]
       properties:
         desired_revision: {type: [integer, "null"], minimum: 1}
         applied_revision: {type: [integer, "null"], minimum: 1}
@@ -3199,6 +3223,15 @@ components:
           const: 9092
           description: Default Kafka port applied to bare IPv4, IPv6, or hostname inputs.
         health: {$ref: "#/components/schemas/PlatformHealth"}
+        platform_ip:
+          oneOf:
+            - type: string
+            - type: "null"
+          description: Current single-authority platform egress IP literal; null when absent/cleared.
+        platform_ip_updated_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
     CaptureSettingsState:
       type: object
       additionalProperties: false

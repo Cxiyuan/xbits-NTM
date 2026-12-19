@@ -35,10 +35,10 @@ type SASLConfig struct {
 type Config struct {
 	Brokers  []string `json:"brokers"`
 	ClientID string   `json:"client_id,omitempty"`
-	// PlatformIP is the operator-configured platform IP literal. Broker TLS is
-	// not configured per service: the shared platform verifier pins every
-	// broker connection to this IP's certificate SAN.
-	PlatformIP         string     `json:"platform_ip"`
+	// LegacyPlatformIP is the removed per-config platform IP. It is ignored with
+	// an explicit warning by the connector; the single authority is the shared
+	// platform IP file.
+	LegacyPlatformIP   string     `json:"platform_ip,omitempty"`
 	SASL               SASLConfig `json:"sasl,omitempty"`
 	MaxAttempts        int        `json:"max_attempts,omitempty"`
 	DeliveryTimeoutMS  int        `json:"delivery_timeout_ms,omitempty"`
@@ -106,9 +106,6 @@ func (c Config) Validate() error {
 	if normalized.ProduceTimeoutMS > 60000 {
 		return errors.New("kafka produce_timeout_ms must be <= 60000")
 	}
-	if _, err := platformtls.ParsePlatformIP(normalized.PlatformIP); err != nil {
-		return fmt.Errorf("kafka platform_ip: %w", err)
-	}
 	if c.SASL.Mechanism != "" {
 		switch strings.ToLower(c.SASL.Mechanism) {
 		case "plain", "scram-sha-256", "scram-sha-512":
@@ -156,7 +153,8 @@ type HealthProbe interface {
 // KafkaProducer is the real franz-go backed producer.
 type KafkaProducer struct {
 	cfg            Config
-	verifier       *platformtls.Verifier
+	source         platformtls.Source
+	ip             string
 	clientMu       sync.RWMutex
 	client         *kgo.Client
 	produceTimeout time.Duration
@@ -179,40 +177,114 @@ func (h *producerHook) OnBrokerE2E(_ kgo.BrokerMetadata, key int16, e2e kgo.Brok
 	}
 }
 
-// NewKafkaProducer constructs the real producer. It requires at least one
-// broker and keeps idempotence enabled (franz-go default) with acks=all.
+// NewKafkaProducer constructs the real producer using the default single
+// authority file.
 func NewKafkaProducer(cfg Config) (*KafkaProducer, error) {
+	return NewKafkaProducerWithPath(cfg, platformtls.DefaultPlatformIPFile)
+}
+
+// NewKafkaProducerWithPath uses a specific platform IP file (tests and packaged
+// non-default roots). The file is stat'ed before every produce/probe, and the
+// Kafka client is rebuilt when its inode/mtime/size changes.
+func NewKafkaProducerWithPath(cfg Config, path string) (*KafkaProducer, error) {
+	return NewKafkaProducerWithSource(cfg, &platformtls.FileSource{
+		Path:          path,
+		RequireSecure: true,
+		ExpectedUID:   uint32(os.Geteuid()),
+		ExpectedGID:   uint32(os.Getegid()),
+	})
+}
+
+// NewKafkaProducerWithSource is the test/custom deployment constructor. A nil
+// source fails closed; it is never replaced by a fixed/default IP.
+func NewKafkaProducerWithSource(cfg Config, source platformtls.Source) (*KafkaProducer, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	if len(cfg.Brokers) == 0 {
 		return nil, errors.New("kafka broker list is required")
 	}
+	if source == nil {
+		return nil, platformtls.ErrPlatformIPNotSet
+	}
 	cfg = cfg.Normalize()
-	verifier, err := platformtls.NewVerifier(cfg.PlatformIP)
-	if err != nil {
-		return nil, fmt.Errorf("kafka platform verifier: %w", err)
-	}
-	opts, err := buildClientOptions(cfg, verifier)
-	if err != nil {
-		return nil, err
-	}
-	allowed := routing.DefaultTopicAllowlist()
 	kafkaProducer := &KafkaProducer{
+		cfg:            cfg,
+		source:         source,
 		produceTimeout: time.Duration(cfg.ProduceTimeoutMS) * time.Millisecond,
 		maxAttempts:    cfg.MaxAttempts,
-		allowedTopics:  allowed,
+		allowedTopics:  routing.DefaultTopicAllowlist(),
 		state:          "unknown",
 	}
-	opts = append(opts, kgo.WithHooks(&producerHook{producer: kafkaProducer}))
+	if _, err := kafkaProducer.ensureClient(context.Background()); err != nil {
+		return nil, err
+	}
+	return kafkaProducer, nil
+}
+
+// ensureClient re-reads the current platform IP before every use. A changed IP
+// (or any file change) rebuilds the Kafka writer after closing the old client;
+// missing/invalid file values close the writer and fail closed.
+func (p *KafkaProducer) ensureClient(ctx context.Context) (*kgo.Client, error) {
+	if p == nil || p.source == nil {
+		return nil, platformtls.ErrPlatformIPNotSet
+	}
+	ip, err := p.source.Current(ctx)
+	if err != nil {
+		p.dropClient()
+		return nil, err
+	}
+	normalizedIP, err := platformtls.ParsePlatformIP(ip)
+	if err != nil {
+		p.dropClient()
+		return nil, err
+	}
+	ip = normalizedIP.String()
+	p.clientMu.Lock()
+	defer p.clientMu.Unlock()
+	if p.client != nil && p.ip == ip {
+		return p.client, nil
+	}
+	verifier, err := platformtls.NewVerifierWithSource(p.source)
+	if err != nil {
+		p.dropClientLocked()
+		return nil, err
+	}
+	opts, err := buildClientOptions(p.cfg, verifier)
+	if err != nil {
+		p.dropClientLocked()
+		return nil, err
+	}
+	opts = append(opts, kgo.WithHooks(&producerHook{producer: p}))
 	client, err := kgo.NewClient(opts...)
 	if err != nil {
+		p.dropClientLocked()
 		return nil, fmt.Errorf("create kafka client: %w", err)
 	}
-	kafkaProducer.client = client
-	kafkaProducer.cfg = cfg
-	kafkaProducer.verifier = verifier
-	return kafkaProducer, nil
+	old := p.client
+	p.client = client
+	p.ip = ip
+	if old != nil {
+		old.Close()
+	}
+	return client, nil
+}
+
+func (p *KafkaProducer) dropClient() {
+	if p == nil {
+		return
+	}
+	p.clientMu.Lock()
+	defer p.clientMu.Unlock()
+	p.dropClientLocked()
+}
+
+func (p *KafkaProducer) dropClientLocked() {
+	if p.client != nil {
+		p.client.Close()
+	}
+	p.client = nil
+	p.ip = ""
 }
 
 // buildClientOptions assembles the franz-go options for the protected producer.
@@ -273,54 +345,6 @@ func buildSASL(cfg SASLConfig) (sasl.Mechanism, error) {
 	}
 }
 
-func (p *KafkaProducer) currentClient() *kgo.Client {
-	p.clientMu.RLock()
-	defer p.clientMu.RUnlock()
-	return p.client
-}
-
-// PlatformIP returns the verifier's canonical platform IP.
-func (p *KafkaProducer) PlatformIP() string {
-	p.clientMu.RLock()
-	defer p.clientMu.RUnlock()
-	if p.verifier == nil {
-		return ""
-	}
-	return p.verifier.PlatformIP()
-}
-
-// SetPlatformIP atomically rebuilds the Kafka writer for a newly saved
-// settings.platform_ip. The old client is closed after the new one is ready, so
-// no connection keeps using a stale IP. An invalid IP leaves the old writer
-// untouched.
-func (p *KafkaProducer) SetPlatformIP(platformIP string) error {
-	verifier, err := platformtls.NewVerifier(platformIP)
-	if err != nil {
-		return err
-	}
-	p.clientMu.Lock()
-	defer p.clientMu.Unlock()
-	cfg := p.cfg.Normalize()
-	cfg.PlatformIP = platformIP
-	opts, err := buildClientOptions(cfg, verifier)
-	if err != nil {
-		return err
-	}
-	opts = append(opts, kgo.WithHooks(&producerHook{producer: p}))
-	client, err := kgo.NewClient(opts...)
-	if err != nil {
-		return fmt.Errorf("create kafka client: %w", err)
-	}
-	old := p.client
-	p.client = client
-	p.cfg = cfg
-	p.verifier = verifier
-	if old != nil {
-		old.Close()
-	}
-	return nil
-}
-
 // Produce writes records synchronously with bounded retries. Every topic is
 // checked against the gateway produce allowlist before any write attempt.
 func (p *KafkaProducer) Produce(ctx context.Context, records ...Record) error {
@@ -352,9 +376,10 @@ func (p *KafkaProducer) Produce(ctx context.Context, records ...Record) error {
 		}
 		kgRecords = append(kgRecords, kgRecord)
 	}
-	client := p.currentClient()
-	if client == nil {
-		return errors.New("kafka producer is not configured")
+	client, err := p.ensureClient(ctx)
+	if err != nil {
+		p.recordFailure()
+		return err
 	}
 	timeout := p.produceTimeout
 	if timeout <= 0 {
@@ -393,12 +418,13 @@ func (p *KafkaProducer) Probe(ctx context.Context) error {
 	if p == nil {
 		return errors.New("kafka producer is not configured")
 	}
-	client := p.currentClient()
-	if client == nil {
-		return errors.New("kafka producer is not configured")
-	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	client, err := p.ensureClient(ctx)
+	if err != nil {
+		p.recordFailure()
+		return err
 	}
 	if err := client.Ping(ctx); err != nil {
 		p.recordFailure()

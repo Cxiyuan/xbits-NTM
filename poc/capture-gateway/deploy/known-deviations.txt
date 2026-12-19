@@ -117,6 +117,10 @@ block below, so an endpoint can only be exempted by listing it here.
   platform health `UNKNOWN`; browser cookie sessions are issued by
   `/v1/ui/session` (ISO Phase 1 console account) and cover every `/v1/*`
   endpoint, while the bearer token remains the script/API credential.
+  **Platform IP exception**: a `platform_ip`-only PUT is not a broker revision
+  and does not need the Kafka connector; it returns 200 after the single
+  platform-IP file is fsynced even when the connector is unavailable. Broker
+  writes still use the `platform_connector_unavailable` FAILED boundary above.
 - **Runtime application and confirmation**: recording TTL settings are installed
   on `Recorder` for future recordings: a zero TTL selects
   `default_ttl_seconds`, a request above `max_ttl_seconds` is clamped to that
@@ -329,6 +333,26 @@ SAN contains the configured IP can theoretically impersonate the platform.
 Acceptance and documentation must not claim "signature verified", "trusted
 certificate", "MITM protection" or mTLS.
 
+Implementation note: the single authority is the 0640 file
+`/var/lib/xbits-ntm/platform-tls/platform-ip`, written only by the capture
+gateway with temp+rename+directory fsync. Settings GET reads that file; the
+settings DB no longer stores platform_ip (a previous release's DB value is
+migrated once and the old table is dropped). Kafka production and the settings
+connectivity probe read the file on every new connection and rebuild the Kafka
+writer when its inode/mtime/size changes. MinIO and platform API clients use the
+same `poc/platform-tls` verifier but currently have no production caller in this
+repository (not wired); they are not counted as live data flows. `probe-control`
+now uses the same `poc/platform-tls` verifier, so there is exactly one
+certificate decision implementation in the repository.
+
+Section 6 compatibility: `platform_connector_unavailable` still applies to
+broker/Kafka connector writes, but it does **not** apply to a platform_ip-only
+save. A platform_ip save returns 200 after the single file is fsynced even when
+the Kafka connector is unavailable, because the IP is not a broker revision and
+does not need the connector. The connectivity probe uses the effective saved
+broker target and refuses with `platform_connector_unavailable` when no broker
+target exists.
+
 ## 13. TLS JA3 canonical field is a recorded gap
 
 - **Status**: accepted permanent gap in contract package `v0.6.3` (field registry v1.2.1).
@@ -415,12 +439,11 @@ certificate", "MITM protection" or mTLS.
   `v1\nMETHOD\npath?query\nprobe_id\nkey_id\ntimestamp\nrequest_seq\nsha256(body)`
   with the five `X-Xbits-*` headers. `request_seq` is a durable, fsynced
   high-water written before send; a write failure means no request is sent.
-  The time window is +/-300s as a secondary check. TLS is pinned by the SHA-256
-  of the leaf certificate DER bytes (`cert.Raw`) and fails closed; there is no
-  plaintext or HMAC fallback and no SPKI/SNI/hostname substitution. Until #116
-  (`poc/platform-trust`) merges, #117 carries the only local leaf-DER
-  implementation; after #116 merges it imports `platformtrust.LeafSHA256` and
-  deletes the local function. This version ships one approved binding and one
+  The time window is +/-300s as a secondary check. TLS uses the single shared
+  `poc/platform-tls` SAN-IP verifier: the certificate's SAN IP list must contain
+  the configured platform IP, chain/signature/fingerprint are not checked,
+  expiry is enforced, and there is no plaintext or HMAC fallback. Probe-control
+  no longer has a DER/SPKI pin or CA-file path. This version ships one approved binding and one
   locally generated key. Rotation/overlap/commit, console re-enroll, remote
   revocation and offline recovery are CANCELLED by owner decision and are not a
   delivery commitment; their design is preserved only on the archived backup

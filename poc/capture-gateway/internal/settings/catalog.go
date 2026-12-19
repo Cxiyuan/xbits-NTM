@@ -619,12 +619,6 @@ func validateReadyState(state storeState) error {
 	if len(state.Categories) != len(CategoryOrder) || len(state.FieldStates) != len(CategoryOrder) {
 		return ErrStoreUnavailable
 	}
-	if state.PlatformIP != nil {
-		normalized, err := NormalizePlatformIP(state.PlatformIP.IP)
-		if err != nil || normalized != state.PlatformIP.IP || state.PlatformIP.UpdatedAt.IsZero() || state.PlatformIP.UpdatedBy == "" {
-			return ErrStoreUnavailable
-		}
-	}
 	for _, category := range CategoryOrder {
 		spec, ok := Spec(category)
 		if !ok {

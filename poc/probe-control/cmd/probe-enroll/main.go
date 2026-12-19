@@ -9,7 +9,6 @@ package main
 
 import (
 	"context"
-	"crypto/x509"
 	"flag"
 	"fmt"
 	"os"
@@ -145,14 +144,13 @@ func enrollCommand(args []string, beforeEnroll func() error) error {
 	probeID := fs.String("probe-id", "", "operator-visible probe id")
 	version := fs.String("probe-version", "", "probe build version")
 	epoch := fs.Int64("binding-epoch", 1, "binding epoch for a new enrollment")
-	pin := fs.String("pin-sha256", "", "TLS leaf DER SHA-256 pin")
-	caFile := fs.String("ca-file", "", "PEM CA that issued the platform certificate")
+	platformIP := fs.String("platform-ip", "", "platform egress IP literal; the certificate must contain this SAN IP")
 	tokenFile := fs.String("token-file", "", "read enrollment token from this file instead of stdin")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *rawURL == "" || *probeID == "" || *version == "" || *pin == "" || *caFile == "" {
-		return fmt.Errorf("enroll requires --url, --probe-id, --probe-version, --pin-sha256 and --ca-file")
+	if *rawURL == "" || *probeID == "" || *version == "" || *platformIP == "" {
+		return fmt.Errorf("enroll requires --url, --probe-id, --probe-version and --platform-ip")
 	}
 	token, err := readToken(*tokenFile)
 	if err != nil {
@@ -174,15 +172,7 @@ func enrollCommand(args []string, beforeEnroll func() error) error {
 			binding = existing
 		}
 	}
-	pem, err := os.ReadFile(*caFile)
-	if err != nil {
-		return err
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(pem) {
-		return fmt.Errorf("--ca-file contains no usable certificate")
-	}
-	tlsCfg, err := probeid.PinnedTLSConfig(*pin, roots)
+	tlsCfg, err := probeid.PlatformTLSConfig(*platformIP)
 	if err != nil {
 		return err
 	}

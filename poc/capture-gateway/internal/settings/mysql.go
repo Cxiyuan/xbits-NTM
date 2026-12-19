@@ -67,6 +67,35 @@ func (r *MySQLRepository) Ping(ctx context.Context) error {
 	return nil
 }
 
+// LegacyPlatformIP reads the previous release's DB-stored platform_ip for the
+// one-time migration to the single file. A missing table is not an error.
+func (r *MySQLRepository) LegacyPlatformIP(ctx context.Context) (string, bool, error) {
+	if r == nil || r.db == nil {
+		return "", false, ErrStoreUnavailable
+	}
+	var value string
+	err := r.db.QueryRowContext(ctx, `SELECT platform_ip FROM settings_platform_ip WHERE id = 1 AND platform_ip IS NOT NULL AND platform_ip <> ''`).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) || isMissingSettingsTable(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, ErrStoreUnavailable
+	}
+	return value, true, nil
+}
+
+// DropLegacyPlatformIP removes the old DB copy after a successful one-time
+// migration so the file remains the only authority.
+func (r *MySQLRepository) DropLegacyPlatformIP(ctx context.Context) error {
+	if r == nil || r.db == nil {
+		return ErrStoreUnavailable
+	}
+	if _, err := r.db.ExecContext(ctx, `DROP TABLE IF EXISTS settings_platform_ip`); err != nil {
+		return ErrStoreUnavailable
+	}
+	return nil
+}
+
 func (r *MySQLRepository) ReadState(ctx context.Context) (storeState, error) {
 	if r == nil || r.db == nil {
 		return storeState{}, ErrStoreUnavailable
@@ -240,31 +269,12 @@ func readStateTx(ctx context.Context, tx *sql.Tx) (storeState, error) {
 		canonicalFields[category] = ordered
 	}
 
-	var platformIP *platformIPRecord
-	var platformIPValue, platformIPUpdatedBy sql.NullString
-	var platformIPUpdatedAt sql.NullTime
-	err = tx.QueryRowContext(ctx, `SELECT platform_ip, updated_at, updated_by FROM settings_platform_ip WHERE id = 1`).
-		Scan(&platformIPValue, &platformIPUpdatedAt, &platformIPUpdatedBy)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		if isMissingSettingsTable(err) {
-			return storeState{Ready: false}, nil
-		}
-		return storeState{}, ErrStoreUnavailable
-	case platformIPValue.Valid && platformIPUpdatedAt.Valid && platformIPUpdatedBy.Valid:
-		platformIP = &platformIPRecord{IP: platformIPValue.String, UpdatedAt: platformIPUpdatedAt.Time.UTC(), UpdatedBy: platformIPUpdatedBy.String}
-	case platformIPValue.Valid || platformIPUpdatedAt.Valid || platformIPUpdatedBy.Valid:
-		return storeState{}, ErrStoreUnavailable
-	}
-
 	state := storeState{
 		Ready:            true,
 		SchemaVersion:    &schemaVersion,
 		MigrationVersion: &migrationVersion,
 		Categories:       categories,
 		FieldStates:      canonicalFields,
-		PlatformIP:       platformIP,
 	}
 	if err := validateReadyState(state); err != nil {
 		return storeState{}, err
@@ -891,41 +901,6 @@ func (t *mysqlTx) GetOperationByIdempotencyKey(ctx context.Context, key string) 
 	return record, true, nil
 }
 
-func (t *mysqlTx) GetPlatformIP(ctx context.Context) (platformIPRecord, bool, error) {
-	query := `SELECT platform_ip, updated_at, updated_by FROM settings_platform_ip WHERE id = 1`
-	if t.writable {
-		query += ` FOR UPDATE`
-	}
-	var ipValue, updatedBy sql.NullString
-	var updatedAt sql.NullTime
-	err := t.tx.QueryRowContext(ctx, query).Scan(&ipValue, &updatedAt, &updatedBy)
-	if errors.Is(err, sql.ErrNoRows) {
-		return platformIPRecord{}, false, nil
-	}
-	if err != nil || !ipValue.Valid || !updatedAt.Valid || !updatedBy.Valid {
-		return platformIPRecord{}, false, ErrStoreUnavailable
-	}
-	return platformIPRecord{IP: ipValue.String, UpdatedAt: updatedAt.Time.UTC(), UpdatedBy: updatedBy.String}, true, nil
-}
-
-func (t *mysqlTx) SavePlatformIP(ctx context.Context, record platformIPRecord) error {
-	if err := t.ensureWritable(); err != nil {
-		return err
-	}
-	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO settings_platform_ip (id, platform_ip, updated_at, updated_by)
-		VALUES (1, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE
-			platform_ip = VALUES(platform_ip),
-			updated_at = VALUES(updated_at),
-			updated_by = VALUES(updated_by)`,
-		record.IP, record.UpdatedAt.UTC(), record.UpdatedBy)
-	if err != nil {
-		return ErrStoreUnavailable
-	}
-	return nil
-}
-
 func (t *mysqlTx) InsertOperation(ctx context.Context, record operationRecord) error {
 	if err := t.ensureWritable(); err != nil {
 		return err
@@ -1323,12 +1298,6 @@ var settingsSchemaV1 = []string{
 		apply_state VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
 		last_error_json LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
 		PRIMARY KEY (category, field_path)
-	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
-	`CREATE TABLE IF NOT EXISTS settings_platform_ip (
-		id TINYINT NOT NULL PRIMARY KEY,
-		platform_ip VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
-		updated_at DATETIME(6) NULL,
-		updated_by VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
 	`CREATE TABLE IF NOT EXISTS settings_operations (
 		operation_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,

@@ -58,6 +58,7 @@ describe('SettingsPage platform IP', () => {
       'PUT /v1/settings/platform': jsonResponse(200, {
         platform_ip: '10.0.0.5',
         platform_ip_updated_at: '2026-12-14T11:00:00Z',
+        effective_at: '2026-12-14T11:00:00Z',
       }),
     });
     renderApp('/settings');

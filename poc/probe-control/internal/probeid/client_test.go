@@ -3,7 +3,6 @@ package probeid
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,14 +16,7 @@ import (
 
 func pinnedConfigForServer(t *testing.T, server *httptest.Server) *tls.Config {
 	t.Helper()
-	cert := server.Certificate()
-	roots := x509.NewCertPool()
-	roots.AddCert(cert)
-	cfg, err := PinnedTLSConfig(leafDERPin(t, cert), roots)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg
+	return platformTLSConfigForServer(t, server)
 }
 
 func newSignedTestClient(t *testing.T, server *httptest.Server, handler http.Handler) (*Client, *AuditLog) {
@@ -64,7 +56,7 @@ func TestClientSignsAndPersistsSequence(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c, audit := newSignedTestClient(t, server, handler)
 	var dst struct {
@@ -98,7 +90,7 @@ func TestClient401And403DoNotClearStateOrInferRevoke(t *testing.T) {
 				w.WriteHeader(status)
 				_, _ = w.Write([]byte(`{"error":"unsigned_signal"}`))
 			})
-			server := httptest.NewTLSServer(handler)
+			server := newPlatformTLSTestServer(t, handler)
 			defer server.Close()
 			c, audit := newSignedTestClient(t, server, handler)
 			before := c.Binding()
@@ -135,14 +127,14 @@ func TestClientNoPlaintextAndStrictTLS(t *testing.T) {
 	if _, err := NewClient(ClientConfig{BaseURL: "http://127.0.0.1:1/v1/probe-control/v1", Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSRequired {
 		t.Fatalf("nil tls code = %q", CodeOf(err))
 	}
-	if _, err := NewClient(ClientConfig{BaseURL: "http://127.0.0.1:1/v1/probe-control/v1", TLSConfig: &tls.Config{}, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSPinInvalid {
+	if _, err := NewClient(ClientConfig{BaseURL: "http://127.0.0.1:1/v1/probe-control/v1", TLSConfig: &tls.Config{}, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSRequired {
 		t.Fatalf("unpinned TLS code = %q", CodeOf(err))
 	}
-	insecure := &tls.Config{InsecureSkipVerify: true, VerifyConnection: func(tls.ConnectionState) error { return nil }}
-	if _, err := NewClient(ClientConfig{BaseURL: "https://example/v1/probe-control/v1", TLSConfig: insecure, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSPinInvalid {
+	insecure := &tls.Config{InsecureSkipVerify: true}
+	if _, err := NewClient(ClientConfig{BaseURL: "https://example/v1/probe-control/v1", TLSConfig: insecure, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSRequired {
 		t.Fatalf("insecure TLS code = %q", CodeOf(err))
 	}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	server := newPlatformTLSTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer server.Close()
 	kp, b := testKeyAndBinding(t)
 	if _, err := NewClient(ClientConfig{BaseURL: server.URL + "/wrong", TLSConfig: pinnedConfigForServer(t, server), Key: kp, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeConfig {
@@ -159,7 +151,7 @@ func TestClientRedirectNotFollowed(t *testing.T) {
 		}
 		atomic.AddInt32(&redirected, 1)
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c, _ := newSignedTestClient(t, server, handler)
 	_, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
@@ -174,7 +166,7 @@ func TestClientRedirectNotFollowed(t *testing.T) {
 
 func TestClientRejectsOversizedBodyAndBadEndpoint(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c, _ := newSignedTestClient(t, server, handler)
 	c.maxBody = 1
@@ -189,7 +181,7 @@ func TestClientRejectsOversizedBodyAndBadEndpoint(t *testing.T) {
 func TestClientDoesNotSendWhenSeqWriteFails(t *testing.T) {
 	var calls int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { atomic.AddInt32(&calls, 1) })
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	kp, b := testKeyAndBinding(t)
 	seqPath := filepath.Join(t.TempDir(), "seq.json")
@@ -218,7 +210,7 @@ func TestClientParsesPlatformErrorBody(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "rate_limited"})
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c, _ := newSignedTestClient(t, server, handler)
 	_, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
@@ -255,7 +247,7 @@ func TestClientResyncsOn409AndRetriesOnce(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c, _ := newSignedTestClient(t, server, handler)
 	if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); err != nil {
@@ -275,7 +267,7 @@ func TestClient409RetriesOnlyOnce(t *testing.T) {
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]uint64{"next_request_seq": 2})
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c, _ := newSignedTestClient(t, server, handler)
 	_, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
@@ -295,7 +287,7 @@ func TestClientDoesNotRetryBusyOrUnknown(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"probe_in_progress"}`))
 	})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c, _ := newSignedTestClient(t, server, handler)
 	_, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
@@ -312,7 +304,7 @@ func TestClientDoesNotRetryBusyOrUnknown(t *testing.T) {
 
 func TestClientFailsClosedWhenAuditBroken(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) })
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c, audit := newSignedTestClient(t, server, handler)
 	if err := audit.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK}); err != nil {
@@ -333,7 +325,7 @@ func TestClientPost2xxReadFailuresAreResultUnknown(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("0123456789"))
 		})
-		server := httptest.NewTLSServer(handler)
+		server := newPlatformTLSTestServer(t, handler)
 		defer server.Close()
 		c, _ := newSignedTestClient(t, server, handler)
 		c.maxBody = 4
@@ -357,7 +349,7 @@ func TestClientPost2xxReadFailuresAreResultUnknown(t *testing.T) {
 			_ = buf.Flush()
 			_ = conn.Close()
 		})
-		server := httptest.NewTLSServer(handler)
+		server := newPlatformTLSTestServer(t, handler)
 		defer server.Close()
 		c, _ := newSignedTestClient(t, server, handler)
 		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
@@ -368,7 +360,7 @@ func TestClientPost2xxReadFailuresAreResultUnknown(t *testing.T) {
 
 func TestClientRequiresAudit(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	kp, b := testKeyAndBinding(t)
 	if _, err := NewClient(ClientConfig{
@@ -388,7 +380,7 @@ func TestClient5xxAfterSendIsResultUnknown(t *testing.T) {
 				w.WriteHeader(status)
 				_, _ = w.Write([]byte(`{"error":"platform_failure"}`))
 			})
-			server := httptest.NewTLSServer(handler)
+			server := newPlatformTLSTestServer(t, handler)
 			defer server.Close()
 			c, _ := newSignedTestClient(t, server, handler)
 			_, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
@@ -411,7 +403,7 @@ func TestClient5xxBodyFailuresRemainResultUnknown(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte("0123456789"))
 		})
-		server := httptest.NewTLSServer(handler)
+		server := newPlatformTLSTestServer(t, handler)
 		defer server.Close()
 		c, _ := newSignedTestClient(t, server, handler)
 		c.maxBody = 4
@@ -435,7 +427,7 @@ func TestClient5xxBodyFailuresRemainResultUnknown(t *testing.T) {
 			_ = buf.Flush()
 			_ = conn.Close()
 		})
-		server := httptest.NewTLSServer(handler)
+		server := newPlatformTLSTestServer(t, handler)
 		defer server.Close()
 		c, _ := newSignedTestClient(t, server, handler)
 		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
@@ -450,7 +442,7 @@ func TestClientStatusClassPrecedesBody(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte("<html>busy</html>"))
 		})
-		server := httptest.NewTLSServer(handler)
+		server := newPlatformTLSTestServer(t, handler)
 		defer server.Close()
 		c, _ := newSignedTestClient(t, server, handler)
 		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
@@ -459,7 +451,7 @@ func TestClientStatusClassPrecedesBody(t *testing.T) {
 	})
 	t.Run("500 empty", func(t *testing.T) {
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
-		server := httptest.NewTLSServer(handler)
+		server := newPlatformTLSTestServer(t, handler)
 		defer server.Close()
 		c, _ := newSignedTestClient(t, server, handler)
 		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
@@ -482,7 +474,7 @@ func TestClientStatusClassPrecedesBody(t *testing.T) {
 			_ = buf.Flush()
 			_ = conn.Close()
 		})
-		server := httptest.NewTLSServer(handler)
+		server := newPlatformTLSTestServer(t, handler)
 		defer server.Close()
 		c, _ := newSignedTestClient(t, server, handler)
 		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeAuthSignal {
@@ -494,7 +486,7 @@ func TestClientStatusClassPrecedesBody(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte("0123456789"))
 		})
-		server := httptest.NewTLSServer(handler)
+		server := newPlatformTLSTestServer(t, handler)
 		defer server.Close()
 		c, _ := newSignedTestClient(t, server, handler)
 		c.maxBody = 4
@@ -518,7 +510,7 @@ func TestClientStatusClassPrecedesBody(t *testing.T) {
 			_ = buf.Flush()
 			_ = conn.Close()
 		})
-		server := httptest.NewTLSServer(handler)
+		server := newPlatformTLSTestServer(t, handler)
 		defer server.Close()
 		c, _ := newSignedTestClient(t, server, handler)
 		_, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
@@ -542,7 +534,7 @@ func TestReceiptBudgetConstantsAreConsistent(t *testing.T) {
 
 func TestClientOutcomeAuditFailureWarnsAfterKnownSuccess(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
-	server := httptest.NewTLSServer(handler)
+	server := newPlatformTLSTestServer(t, handler)
 	defer server.Close()
 	c, audit := newSignedTestClient(t, server, handler)
 	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

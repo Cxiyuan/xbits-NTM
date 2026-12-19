@@ -1332,11 +1332,19 @@ export interface components {
         /** @description Normalized Kafka endpoint: lowercase hostname:port, IPv4:port, or bracketed lowercase compressed IPv6:port. The normalized list contains no duplicate endpoints. */
         KafkaBrokerEndpoint: string;
         PlatformSettingsInput: {
+            /** @description Optional platform egress IP literal. Send it alone (including an empty string to clear) to save or clear the single authority file; a body that mixes platform_ip with kafka_brokers is rejected. */
+            platform_ip?: string;
             /** @description Candidate upper-level platform Kafka brokers. Equality for duplicate rejection is evaluated after default-port completion, hostname lowercasing, and IPv6 canonicalization. */
             kafka_brokers: components["schemas"]["KafkaBrokerInput"][];
         };
         PlatformSettings: {
             kafka_brokers: components["schemas"]["KafkaBrokerEndpoint"][];
+        };
+        PlatformIPState: {
+            /** @description Canonical IPv4 or IPv6 literal; empty means cleared. */
+            platform_ip: string;
+            platform_ip_updated_at: components["schemas"]["Timestamp"];
+            effective_at: components["schemas"]["Timestamp"];
         };
         /** @description Full capture-policy object. The semantic constraint warn_percent < degrade_percent must hold. */
         CaptureSettings: {
@@ -1464,6 +1472,9 @@ export interface components {
              */
             default_port: 9092;
             health: components["schemas"]["PlatformHealth"];
+            /** @description Current single-authority platform egress IP literal; null when absent/cleared. */
+            platform_ip: string | null;
+            platform_ip_updated_at: components["schemas"]["Timestamp"] | null;
         };
         CaptureSettingsState: {
             desired_revision: number | null;
@@ -2001,6 +2012,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description A platform_ip-only body saved the IP literal synchronously. The response is effective only after the single authority file was atomically replaced and fsynced; effective_at is the durable replacement time. No revision, operation, field state or pending apply state is created. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformIPState"];
+                };
+            };
             /** @description Settings change accepted. If the returned state is already terminal (for example APPLIED for a no-op), stop polling immediately; otherwise poll Location until a terminal operation state. */
             202: {
                 headers: {

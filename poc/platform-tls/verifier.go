@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"time"
 )
@@ -84,8 +85,9 @@ func CodeOf(err error) string {
 // Verifier is the only TLS client configuration allowed to reach the platform.
 // It holds a normalized IP literal; there is no insecure or plaintext mode.
 type Verifier struct {
-	ip  netip.Addr
-	now func() time.Time
+	ip     netip.Addr
+	source Source
+	now    func() time.Time
 
 	dial func(context.Context, string, string) (net.Conn, error)
 }
@@ -117,15 +119,75 @@ func ParsePlatformIP(value string) (netip.Addr, error) {
 	if err != nil || addr.Zone() != "" {
 		return netip.Addr{}, ErrInvalidIP
 	}
-	return addr.Unmap(), nil
+	addr = addr.Unmap()
+	if err := ValidateAddressClass(addr); err != nil {
+		return netip.Addr{}, err
+	}
+	return addr, nil
 }
 
-// PlatformIP returns the canonical configured IP.
+// NewVerifierWithSource builds a verifier that reads the current platform IP
+// from source for every new TLS handshake. A nil source fails closed.
+func NewVerifierWithSource(source Source) (*Verifier, error) {
+	if source == nil {
+		return nil, ErrPlatformIPNotSet
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	return &Verifier{
+		source: source,
+		now:    func() time.Time { return time.Now().UTC() },
+		dial:   dialer.DialContext,
+	}, nil
+}
+
+// NewStrictFileVerifier uses the connector's fail-closed file checks
+// (regular/non-symlink/owner/group/mode).
+func NewStrictFileVerifier(path string) (*Verifier, error) {
+	return NewVerifierWithSource(&FileSource{
+		Path:          path,
+		RequireSecure: true,
+		ExpectedUID:   uint32(os.Geteuid()),
+		ExpectedGID:   uint32(os.Getegid()),
+	})
+}
+
+// SetDialer overrides the TCP dial function (test seam and custom transports).
+func (v *Verifier) SetDialer(dial func(context.Context, string, string) (net.Conn, error)) {
+	if v != nil {
+		v.dial = dial
+	}
+}
+
+// PlatformIP returns the canonical current IP.
 func (v *Verifier) PlatformIP() string {
 	if v == nil {
 		return ""
 	}
+	if v.source != nil {
+		value, err := v.source.Current(context.Background())
+		if err != nil {
+			return ""
+		}
+		return value
+	}
 	return v.ip.String()
+}
+
+func (v *Verifier) currentIP(ctx context.Context) (netip.Addr, error) {
+	if v == nil {
+		return netip.Addr{}, ErrTLSConnection
+	}
+	if v.source != nil {
+		value, err := v.source.Current(ctx)
+		if err != nil {
+			return netip.Addr{}, err
+		}
+		return ParsePlatformIP(value)
+	}
+	if !v.ip.IsValid() {
+		return netip.Addr{}, ErrPlatformIPNotSet
+	}
+	return v.ip, nil
 }
 
 // TLSConfig returns the only TLS client configuration for platform egress.
@@ -164,30 +226,21 @@ func (v *Verifier) VerifyConnection(state tls.ConnectionState) error {
 	return v.VerifyCertificate(state.PeerCertificates[0])
 }
 
-// VerifyRawCertificates enforces the single platform TLS rule: the first peer
-// certificate must be currently valid and its SAN IP list must contain the
-// configured IP. The chain is never built or validated.
-func (v *Verifier) VerifyRawCertificates(rawCerts [][]byte) error {
-	if v == nil {
-		return ErrTLSConnection
-	}
-	if len(rawCerts) == 0 {
-		return ErrNoCertificate
-	}
-	cert, err := x509.ParseCertificate(rawCerts[0])
-	if err != nil {
-		return newError(CodeProbeTLSCertificate, "parse peer certificate: %v", err)
-	}
-	return v.VerifyCertificate(cert)
-}
-
-// VerifyCertificate enforces the rule against an already parsed leaf.
+// VerifyCertificate enforces the rule against an already parsed leaf using the
+// current source value. The chain is never built or validated.
 func (v *Verifier) VerifyCertificate(cert *x509.Certificate) error {
 	if v == nil {
 		return ErrTLSConnection
 	}
 	if cert == nil {
 		return ErrNoCertificate
+	}
+	ip, err := v.currentIP(context.Background())
+	if err != nil {
+		if CodeOf(err) != "" {
+			return err
+		}
+		return newError(CodeProbeTLSCertificate, "platform IP source: %v", err)
 	}
 	now := time.Now().UTC()
 	if v.now != nil {
@@ -207,11 +260,11 @@ func (v *Verifier) VerifyCertificate(cert *x509.Certificate) error {
 		}
 		addr = addr.Unmap()
 		sans = append(sans, addr.String())
-		if addr == v.ip {
+		if addr == ip {
 			return nil
 		}
 	}
-	return newError(ErrSANMismatch.Code, "certificate SAN IPs %v do not include configured IP %s", sans, v.ip.String())
+	return newError(ErrSANMismatch.Code, "certificate SAN IPs %v do not include configured IP %s", sans, ip.String())
 }
 
 // DialTLSContext always performs a TLS handshake. A plaintext listener cannot
@@ -247,18 +300,31 @@ func (v *Verifier) DialTLSContext(ctx context.Context, network, address string) 
 // Redirects are refused so a platform response cannot move egress to another
 // host outside the inspected TLS connection.
 func (v *Verifier) HTTPClient() *http.Client {
+	base := &http.Transport{
+		Proxy:               nil,
+		DialTLSContext:      v.DialTLSContext,
+		TLSClientConfig:     v.TLSConfig(),
+		TLSHandshakeTimeout: 10 * time.Second,
+		MaxIdleConns:        16,
+		IdleConnTimeout:     90 * time.Second,
+	}
 	return &http.Client{
-		Transport: &http.Transport{
-			Proxy:               nil,
-			DialTLSContext:      v.DialTLSContext,
-			TLSClientConfig:     v.TLSConfig(),
-			TLSHandshakeTimeout: 10 * time.Second,
-			MaxIdleConns:        16,
-			IdleConnTimeout:     90 * time.Second,
-		},
-		Timeout: 30 * time.Second,
+		Transport: schemeTransport{base: base},
+		Timeout:   30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("platform HTTP redirects are refused")
 		},
 	}
+}
+
+type schemeTransport struct{ base http.RoundTripper }
+
+func (t schemeTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request == nil || request.URL == nil || request.URL.Scheme != "https" {
+		return nil, ErrTLSRequired
+	}
+	if request.URL.User != nil {
+		return nil, errors.New("platform URL must not carry credentials")
+	}
+	return t.base.RoundTrip(request)
 }

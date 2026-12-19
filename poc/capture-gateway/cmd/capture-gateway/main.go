@@ -21,12 +21,20 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/ndpinormalization"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/suppress"
+	platformtls "github.com/Cxiyuan/xbits-NTM/poc/platform-tls"
 )
 
 var (
 	version = "dev"
 	commit  = "unknown"
 )
+
+func platformIPFileFromEnv() string {
+	if value := strings.TrimSpace(os.Getenv("XBITS_PLATFORM_IP_FILE")); value != "" {
+		return value
+	}
+	return platformtls.DefaultPlatformIPFile
+}
 
 func main() {
 	// console-helper is the root-owned privileged entry point of the same
@@ -119,6 +127,10 @@ func run() error {
 		return err
 	}
 	defer func() { _ = settingsRepo.Close() }()
+	platformIPFile := platformIPFileFromEnv()
+	if err := settings.MigrateLegacyPlatformIP(rootContext, settingsRepo, platformIPFile); err != nil {
+		return fmt.Errorf("migrate legacy platform IP: %w", err)
+	}
 	cfg = applySettingsOverlay(cfg, startupOverlay)
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -248,6 +260,7 @@ func run() error {
 		SystemInfoValue:          settings.RuntimeInfoFromConfig(cfg, os.LookupEnv),
 	}, kafkaConnectivity)
 	kafkaConnectivity.SetPlatformIPProvider(settingsService.SavedPlatformIP)
+	settingsService.SetPlatformIPFile(platformIPFile)
 	defer func() { _ = settingsService.Close() }()
 	if settingsStoreEnabled {
 		startSettingsRestartConfirmation(rootContext, settingsService)
@@ -284,11 +297,11 @@ func run() error {
 	}()
 
 	consoleService := buildConsoleService(rootContext, logger)
-	settingsService.SetPlatformIPAuditSink(func(ctx context.Context, change settings.PlatformIPChange) error {
+	settingsService.SetPlatformIPAuditSink(func(ctx context.Context, event settings.PlatformIPAuditEvent) error {
 		if consoleService == nil {
 			return settings.ErrPlatformIPAuditUnavailable
 		}
-		if err := consoleService.RecordPlatformIPAudit(ctx, change.Actor, "", change.OldIP, change.NewIP, change.At); err != nil {
+		if err := consoleService.RecordPlatformIPAudit(ctx, event.Actor, "", string(event.Phase), event.OldIP, event.NewIP, event.At); err != nil {
 			return err
 		}
 		return nil

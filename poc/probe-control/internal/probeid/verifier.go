@@ -393,7 +393,7 @@ func (l *RateLimiter) Allow(key string, now time.Time) bool {
 // HTTPStatus maps a probe identity error onto the frozen transport status.
 func HTTPStatus(err error) int {
 	switch CodeOf(err) {
-	case CodeTLSRequired, CodeTLSPinMismatch, CodeTLSPinInvalid, CodeSignatureInvalid, CodeUnknownKey, CodeProbeMismatch, CodeKeyIDMismatch, CodeClockSkew, CodeTimestampInvalid:
+	case CodeTLSRequired, CodeTLSVerifierInvalid, CodeSignatureInvalid, CodeUnknownKey, CodeProbeMismatch, CodeKeyIDMismatch, CodeClockSkew, CodeTimestampInvalid:
 		return http.StatusUnauthorized
 	case CodeCredentialPending, CodeCredentialRejected, CodeEndpointForbidden, CodeSourceForbidden:
 		return http.StatusForbidden

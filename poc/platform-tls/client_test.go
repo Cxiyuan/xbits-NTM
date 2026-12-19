@@ -1,28 +1,50 @@
 package platformtls
 
 import (
+	"context"
+	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 )
 
-func TestMinIOClientUsesVerifierAndRejectsPlaintext(t *testing.T) {
-	verifier, err := NewVerifier("127.0.0.1")
+func testServerVerifier(t *testing.T, platformIP, target string) *Verifier {
+	t.Helper()
+	verifier, err := NewVerifier(platformIP)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	verifier.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, target)
+	}
+	return verifier
+}
+
+func testTLSServer(t *testing.T, platformIP string) *httptest.Server {
+	t.Helper()
+	certificate := testCertificate(t, []net.IP{net.ParseIP(platformIP)}, nil, "platform", time.Time{}, time.Time{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(writer, "ok")
 	}))
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}
+	server.StartTLS()
+	return server
+}
+
+func TestMinIOClientUsesVerifierAndRejectsPlaintext(t *testing.T) {
+	server := testTLSServer(t, "203.0.113.5")
 	defer server.Close()
 	parsed, err := url.Parse(server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewMinIOClient(parsed.Host, verifier)
+	verifier := testServerVerifier(t, "203.0.113.5", parsed.Host)
+	client, err := NewMinIOClient("203.0.113.5:9000", verifier)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,15 +68,14 @@ func TestMinIOClientUsesVerifierAndRejectsPlaintext(t *testing.T) {
 }
 
 func TestPlatformAPIClientUsesVerifierAndRejectsHTTP(t *testing.T) {
-	verifier, err := NewVerifier("127.0.0.1")
+	server := testTLSServer(t, "203.0.113.5")
+	defer server.Close()
+	parsed, err := url.Parse(server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		writer.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-	client, err := NewPlatformAPIClient(server.URL, verifier)
+	verifier := testServerVerifier(t, "203.0.113.5", parsed.Host)
+	client, err := NewPlatformAPIClient("https://203.0.113.5:8443", verifier)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +88,7 @@ func TestPlatformAPIClientUsesVerifierAndRejectsHTTP(t *testing.T) {
 		t.Fatalf("platform API HTTPS request through verifier failed: %v", err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusNoContent {
+	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", response.StatusCode)
 	}
 	if _, err := NewPlatformAPIClient("http://127.0.0.1:8443", verifier); err == nil {
@@ -76,7 +97,7 @@ func TestPlatformAPIClientUsesVerifierAndRejectsHTTP(t *testing.T) {
 }
 
 func TestKafkaTLSConfigIsTheVerifierConfig(t *testing.T) {
-	verifier, err := NewVerifier("127.0.0.1")
+	verifier, err := NewVerifier("203.0.113.5")
 	if err != nil {
 		t.Fatal(err)
 	}

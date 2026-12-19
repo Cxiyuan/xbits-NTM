@@ -23,6 +23,7 @@ var (
 	ErrPlatformConnectorMissing   = errors.New("platform Kafka connector is not configured")
 	ErrPlatformIPNotConfigured    = errors.New("platform IP is not configured; platform egress is refused")
 	ErrPlatformIPAuditUnavailable = errors.New("platform IP audit could not be recorded; the save was refused")
+	ErrPlatformIPBusy             = errors.New("another platform IP save is in progress")
 )
 
 type Principal struct {

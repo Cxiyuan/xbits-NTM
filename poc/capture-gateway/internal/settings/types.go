@@ -241,17 +241,51 @@ type PlatformSettingsState struct {
 	PlatformIPUpdatedAt *time.Time `json:"platform_ip_updated_at"`
 }
 
-// PlatformIPChange describes one saved platform-IP update for audit.
+// PlatformIPChange describes one saved platform-IP update for audit and the
+// effective_at timestamp of the durable file replacement.
 type PlatformIPChange struct {
+	OldIP       string
+	NewIP       string
+	Actor       string
+	At          time.Time
+	EffectiveAt time.Time
+}
+
+// PlatformIPAuditPhase distinguishes the pre-write intent from the post-write
+// result. Both records are mandatory.
+type PlatformIPAuditPhase string
+
+const (
+	PlatformIPAuditIntent PlatformIPAuditPhase = "intent"
+	PlatformIPAuditResult PlatformIPAuditPhase = "result"
+	PlatformIPAuditAbort  PlatformIPAuditPhase = "abort"
+)
+
+type PlatformIPAuditEvent struct {
+	Phase PlatformIPAuditPhase
 	OldIP string
 	NewIP string
 	Actor string
 	At    time.Time
 }
 
-// PlatformIPAuditSink records one platform-IP change. A failure aborts the
-// save: a saved value always has its audit record.
-type PlatformIPAuditSink func(context.Context, PlatformIPChange) error
+// PlatformIPAuditSink records one phase of a platform-IP change. An intent
+// failure aborts before writing; a result failure triggers a byte-for-byte
+// rollback.
+type PlatformIPAuditSink func(context.Context, PlatformIPAuditEvent) error
+
+// PlatformIPAuditIncompleteError means the new file is already effective (or
+// the rollback could not be proven), so the caller must not report "not saved".
+type PlatformIPAuditIncompleteError struct {
+	Reconcile string
+}
+
+func (e *PlatformIPAuditIncompleteError) Error() string {
+	if e == nil || e.Reconcile == "" {
+		return "platform IP is effective but its result audit is incomplete"
+	}
+	return "platform IP is effective but its result audit is incomplete; reconcile: " + e.Reconcile
+}
 
 type CaptureSettingsState struct {
 	CategoryState[CaptureSettings]

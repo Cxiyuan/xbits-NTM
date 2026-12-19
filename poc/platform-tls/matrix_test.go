@@ -1,10 +1,12 @@
 package platformtls
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,9 +126,9 @@ func TestMatrixCExpectedFailureCases(t *testing.T) {
 			certificate := testCertificate(t, []net.IP{net.ParseIP("172.16.196.77")}, nil, "platform", time.Now().Add(time.Hour), time.Now().Add(2*time.Hour))
 			return verifier.VerifyCertificate(parseTestCertificate(t, certificate))
 		}},
-		{"empty-raw-cert-list", func(t *testing.T) error {
+		{"empty-peer-certificate", func(t *testing.T) error {
 			verifier, _ := NewVerifier("172.16.196.77")
-			return verifier.VerifyRawCertificates(nil)
+			return verifier.VerifyConnection(tls.ConnectionState{Version: tls.VersionTLS12})
 		}},
 		{"nil-cert", func(t *testing.T) error {
 			verifier, _ := NewVerifier("172.16.196.77")
@@ -134,17 +136,23 @@ func TestMatrixCExpectedFailureCases(t *testing.T) {
 		}},
 		{"malformed-cert", func(t *testing.T) error {
 			verifier, _ := NewVerifier("172.16.196.77")
-			return verifier.VerifyRawCertificates([][]byte{{1, 2, 3}})
+			return verifier.VerifyCertificate(&x509.Certificate{})
 		}},
 		{"plaintext", func(t *testing.T) error {
-			verifier, _ := NewVerifier("127.0.0.1")
+			verifier, err := NewVerifier("203.0.113.5")
+			if err != nil {
+				return err
+			}
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				return err
 			}
 			defer func() { _ = listener.Close() }()
+			verifier.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
+			}
 			go func() { connection, _ := listener.Accept(); _ = connection.Close() }()
-			_, err = verifier.DialTLSContext(t.Context(), "tcp", listener.Addr().String())
+			_, err = verifier.DialTLSContext(t.Context(), "tcp", "203.0.113.5:443")
 			return err
 		}},
 		{"ipv4-vs-ipv6", func(t *testing.T) error { return private("172.16.196.77", "2001:db8::1") }},
@@ -220,5 +228,53 @@ func TestMatrixDConsistencyAndDeletion(t *testing.T) {
 	client := read("platform-tls/client.go")
 	if !strings.Contains(client, "MinIOClient") || !strings.Contains(client, "PlatformAPIClient") || !strings.Contains(client, "KafkaTLSConfig") {
 		t.Fatal("D7 the three egress constructors are not in the single module")
+	}
+}
+
+func TestMatrixC4C5C6C7C13(t *testing.T) {
+	// C4: target IP only in an intermediate certificate is not accepted.
+	t.Run("C4-intermediate-san-only", func(t *testing.T) {
+		verifier, _ := NewVerifier("10.0.0.5")
+		leaf := testCertificate(t, nil, nil, "leaf", time.Time{}, time.Time{})
+		intermediate := testCertificate(t, []net.IP{net.ParseIP("10.0.0.5")}, nil, "intermediate", time.Time{}, time.Time{})
+		err := verifier.VerifyConnection(tls.ConnectionState{Version: tls.VersionTLS12, PeerCertificates: []*x509.Certificate{
+			parseTestCertificate(t, leaf), parseTestCertificate(t, intermediate),
+		}})
+		if err == nil {
+			t.Fatal("C4 intermediate SAN target accepted")
+		}
+	})
+	// C5-C7, C13: non-IP SAN spoofing forms never match.
+	for _, test := range []struct {
+		name string
+		cert *x509.Certificate
+	}{
+		{"C5-email-othername", func() *x509.Certificate {
+			c := testCertificate(t, nil, nil, "platform", time.Time{}, time.Time{})
+			parsed := parseTestCertificate(t, c)
+			parsed.EmailAddresses = []string{"10.0.0.5"}
+			return parsed
+		}()},
+		{"C6-uri-othername", func() *x509.Certificate {
+			c := testCertificate(t, nil, nil, "platform", time.Time{}, time.Time{})
+			parsed := parseTestCertificate(t, c)
+			parsed.URIs = []*url.URL{mustURL(t, "spiffe://10.0.0.5/platform")}
+			return parsed
+		}()},
+		{"C7-dns-san-only", func() *x509.Certificate {
+			c := testCertificate(t, nil, []string{"10.0.0.5"}, "platform", time.Time{}, time.Time{})
+			return parseTestCertificate(t, c)
+		}()},
+		{"C13-zero-validity-with-target", func() *x509.Certificate {
+			c := testCertificate(t, []net.IP{net.ParseIP("10.0.0.5")}, nil, "platform", time.Unix(0, 0), time.Unix(0, 0))
+			return parseTestCertificate(t, c)
+		}()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			verifier, _ := NewVerifier("10.0.0.5")
+			if err := verifier.VerifyCertificate(test.cert); err == nil {
+				t.Fatal("non-IP / invalid-validity SAN spoof accepted")
+			}
+		})
 	}
 }

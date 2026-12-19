@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	platformtls "github.com/Cxiyuan/xbits-NTM/poc/platform-tls"
 )
 
 // InputError is returned by the request-shape and semantic validators. The API
@@ -189,19 +191,16 @@ func decodeStringArray(raw json.RawMessage, name string) ([]string, *InputError)
 	return values, nil
 }
 
-// NormalizePlatformIP validates an operator-supplied platform IP literal and
-// returns its canonical netip form. Zones are rejected so the value is a pure
-// IPv4/IPv6 literal.
+// NormalizePlatformIP validates and canonicalizes an operator platform IP. An
+// empty value is an explicit clear and returns "", nil. The shared platform-tls
+// validator rejects unspecified/loopback/multicast/link-local/broadcast classes
+// in both settings and configuration parsing.
 func NormalizePlatformIP(value string) (string, error) {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return "", errors.New("platform_ip is required")
+	normalized, err := platformtls.NormalizePlatformIPValue(value)
+	if err != nil {
+		return "", errors.New("platform_ip must be a routable IPv4 or IPv6 literal")
 	}
-	addr, err := netip.ParseAddr(trimmed)
-	if err != nil || addr.Zone() != "" {
-		return "", errors.New("platform_ip must be an IPv4 or IPv6 literal")
-	}
-	return addr.Unmap().String(), nil
+	return normalized, nil
 }
 
 // ParsePlatformIPInput recognizes the saved-platform-IP body:

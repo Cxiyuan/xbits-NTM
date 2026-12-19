@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	platformtls "github.com/Cxiyuan/xbits-NTM/poc/platform-tls"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/audit"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/envelope"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/ingress"
@@ -189,6 +190,10 @@ func loadConfig(path string) (Config, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if strings.TrimSpace(cfg.Kafka.LegacyPlatformIP) != "" {
+		slog.Warn("kafka.platform_ip is ignored; the single authority is the platform IP file",
+			"platform_ip_file", platformIPFile)
 	}
 	return cfg, nil
 }
@@ -496,10 +501,21 @@ type gateway struct {
 	stopped bool
 }
 
+// platformIPFile is the single authority file path. Tests may override it; the
+// packaged default is fixed and config.json never carries the IP.
+var platformIPFile = platformIPFileFromEnv()
+
+func platformIPFileFromEnv() string {
+	if value := strings.TrimSpace(os.Getenv("XBITS_PLATFORM_IP_FILE")); value != "" {
+		return value
+	}
+	return platformtls.DefaultPlatformIPFile
+}
+
 // newProducer is injectable in package tests; production always builds the
 // real franz-go KafkaProducer (NullProducer is test-injection only).
 var newProducer = func(cfg producer.Config) (producer.Producer, error) {
-	return producer.NewKafkaProducer(cfg)
+	return producer.NewKafkaProducerWithPath(cfg, platformIPFile)
 }
 
 func newGateway(cfg Config) (*gateway, error) {

@@ -256,6 +256,30 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      # The connector unit ships in the xbits-kafka-connector-gateway artifact;
      # enable it as well so all three units start at boot (order in 6.1h).
      systemctl enable --now xbits-kafka-connector-gateway.service
+   Platform IP single authority:
+     /var/lib/xbits-ntm/platform-tls/platform-ip (0640, parent directory owned
+     by the gateway UID and not group/world writable). The capture gateway is
+     the only writer. It writes temp+rename+directory fsync; the connector and
+     connectivity probe stat the file before use, treat an inode/mtime/size
+     change as the trigger to rebuild the Kafka writer, and fail closed with
+     `platform_ip_not_configured` when the file is missing/empty. The file is
+     not a cache: settings GET reads it directly, and neither config.json nor
+     the settings DB carries a second platform_ip. Explicit clear is an empty
+     file. Saving returns effective_at after the durable replacement; only new
+     connections use the new IP, and established connections are closed and
+     rebuilt before their next use.
+   Upgrade migration (old config.json missing platform_ip or carrying it):
+     `kafka.platform_ip` in an old connector config.json is ignored with an
+     explicit warning; remove it. On capture-gateway startup the previous
+     release's `settings_platform_ip` DB row is migrated once to the file (if
+     the file is absent) and the old table is dropped. If no DB value exists,
+     the file remains absent and outbound platform egress is refused until an
+     operator saves an IP; there is no backfill and no implicit default.
+   Network boundary: the file directory must be reachable only by the gateway
+     writer and the connector/probe readers; losing write permission means an
+     attacker could redirect platform egress, so the connector rejects
+     symlinks, non-regular files, wrong owner/group, and any group/world-writable
+     file before reading it. 0640 is readability, not the integrity boundary.
    The gateway reads /etc/xbits-ntm/capture-gateway/config.json as UID 1000, so
    the directory must be traversable by the xbits-sideband group: install it
    group owned by xbits-sideband (0750) and the file 0640 root:xbits-sideband
@@ -830,12 +854,12 @@ First bind:
          --dir /var/lib/xbits-ntm/control --binding-epoch 1
      The token has a 900s TTL and is delivered to /dev/console, then /dev/tty1,
      then the 0600 fallback. Do not pre-generate it during image build.
-  3) Enroll with the platform HTTPS address, pinned leaf DER SHA-256 and CA:
+  3) Enroll with the platform HTTPS address and the saved platform IP:
        printf '%s\n' "$TOKEN" | /opt/xbits-ntm/probe-control/bin/probe-enroll \
          enroll --dir /var/lib/xbits-ntm/control \
          --url https://<platform>/v1/probe-control/v1 \
          --probe-id <probe> --probe-version <version> \
-         --pin-sha256 <64 hex> --ca-file /etc/xbits-ntm/platform-ca.pem
+         --platform-ip <IPv4-or-IPv6-literal>
      The token is read from stdin, never argv. A pending response remains
      pending; a rejected response is not approval. The fallback token file is
      removed after approved enrollment.
@@ -854,12 +878,13 @@ Operational rules:
     request is not sent. Never edit or reset the sequence file by hand.
   - The timestamp window is +/-300s; the persisted sequence, not the clock, is
     the primary replay boundary. A platform restart must not replay an old seq.
-  - A missing/malformed TLS pin, leaf DER mismatch or non-HTTPS URL fails closed.
-    There is no plaintext/insecure/HTTP fallback. The pin is `cert.Raw`
-    SHA-256; SPKI/SNI/hostname are never substituted. Until #116
-    (`poc/platform-trust`) merges, #117 carries the only local leaf-DER
-    implementation; after #116 merges it imports that package and deletes the
-    local function.
+  - TLS uses the one shared `poc/platform-tls` SAN-IP verifier. The leaf
+    certificate's SAN IP list must contain the configured platform IP; chain,
+    signature, DER/SPKI fingerprint and CN/DNS SAN are never substituted. A
+    missing/invalid platform IP, SAN mismatch, expired/not-yet-valid
+    certificate, plaintext or non-HTTPS URL fails closed. The old leaf-DER pin
+    and `--pin-sha256`/`--ca-file` CLI flags are deleted; probe-control no
+    longer contains a second certificate decision implementation.
   - This version ships one approved binding and one locally generated key.
     Rotation/overlap/commit, console re-enroll, remote revocation and offline
     recovery are CANCELLED by owner decision and are not a delivery commitment.

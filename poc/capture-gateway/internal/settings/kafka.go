@@ -31,6 +31,7 @@ type KafkaConnectivityTester struct {
 	ClientID     string
 	platformIPMu sync.RWMutex
 	platformIP   func(context.Context) (string, error)
+	DialTLS      func(context.Context, string, string) (net.Conn, error)
 	correlation  atomic.Uint32
 }
 
@@ -136,6 +137,9 @@ func (t *KafkaConnectivityTester) probe(parent context.Context, endpoint string)
 	verifier, err := platformtls.NewVerifier(platformIP)
 	if err != nil {
 		return &kafkaProbeError{code: platformtls.CodeOf(err), message: "platform IP is invalid; Kafka connectivity probe is refused", retryable: false}
+	}
+	if t.DialTLS != nil {
+		verifier.SetDialer(t.DialTLS)
 	}
 	conn, err := verifier.DialTLSContext(ctx, "tcp", endpoint)
 	if err != nil {
