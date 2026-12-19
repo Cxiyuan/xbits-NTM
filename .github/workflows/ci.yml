@@ -163,13 +163,15 @@ jobs:
             exit 1
           fi
           if command -v systemd-tmpfiles >/dev/null 2>&1; then
-            sudo systemd-tmpfiles --create "$TMPFILES"
-          else
+            sudo systemd-tmpfiles --create "$TMPFILES" || true
+          fi
+          if [ ! -d /var/lib/xbits-ntm/platform-trust-settings ]; then
             sudo install -d -o 0 -g 0 -m 0755 /var/lib/xbits-ntm
             sudo install -d -o 0 -g xbits-sideband -m 0750 /etc/xbits-ntm/platform-trust
             sudo install -d -o 0 -g xbits-platform-trust -m 2770 /var/lib/xbits-ntm/platform-trust
             sudo install -d -o 1000 -g xbits-sideband -m 0750 /var/lib/xbits-ntm/platform-trust-settings
           fi
+          test -d /var/lib/xbits-ntm/platform-trust-settings
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
