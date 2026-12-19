@@ -62,12 +62,16 @@ func (a *auditCapture) record(event AuditEvent) error {
 func newTestService(t *testing.T, cert *x509.Certificate) (*Service, *auditCapture) {
 	t.Helper()
 	dir := t.TempDir()
+	settingsDir := filepath.Join(dir, "settings")
+	if err := os.Mkdir(settingsDir, 0o750); err != nil {
+		t.Fatalf("settings dir: %v", err)
+	}
 	auditor := &auditCapture{}
 	service, err := NewService(Options{
 		TrustPath:      filepath.Join(dir, "trust.json"),
 		IntentPath:     filepath.Join(dir, "apply.json"),
-		SettingsIPPath: filepath.Join(dir, "settings-platform-ip"),
-		StatePath:      filepath.Join(dir, "settings-platform-ip.state"),
+		SettingsIPPath: filepath.Join(settingsDir, "platform-ip"),
+		StatePath:      filepath.Join(settingsDir, "platform-ip.state"),
 		LastApplyPath:  filepath.Join(dir, "last-apply.json"),
 		Probe: func(context.Context, string, int) (*x509.Certificate, error) {
 			return cert, nil
@@ -167,11 +171,15 @@ func TestBindRejectsExpiredProbe(t *testing.T) {
 	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
 	clock := now
 	dir := t.TempDir()
+	settingsDir := filepath.Join(dir, "settings")
+	if err := os.Mkdir(settingsDir, 0o750); err != nil {
+		t.Fatalf("settings dir: %v", err)
+	}
 	service, err := NewService(Options{
 		TrustPath:      filepath.Join(dir, "trust.json"),
 		IntentPath:     filepath.Join(dir, "apply.json"),
-		SettingsIPPath: filepath.Join(dir, "settings-platform-ip"),
-		StatePath:      filepath.Join(dir, "settings-platform-ip.state"),
+		SettingsIPPath: filepath.Join(settingsDir, "platform-ip"),
+		StatePath:      filepath.Join(settingsDir, "platform-ip.state"),
 		LastApplyPath:  filepath.Join(dir, "last-apply.json"),
 		Probe:          func(context.Context, string, int) (*x509.Certificate, error) { return cert, nil },
 		Now:            func() time.Time { return clock },
@@ -345,8 +353,6 @@ func TestProductionDefaultSettingsIPDirIsCreated(t *testing.T) {
 	if os.Getenv("XBITS_TEST_PRODUCTION_SETTINGS_DIR") != "1" {
 		t.Skip("set XBITS_TEST_PRODUCTION_SETTINGS_DIR=1 (run as root in CI) to test the production default path")
 	}
-	// Default constructor and default SettingsIPDir: the old tests all used a
-	// pre-existing temporary parent and missed this production gap.
 	parent := filepath.Dir(platform.SettingsIPDir)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		t.Fatalf("create production parent: %v", err)
@@ -355,19 +361,24 @@ func TestProductionDefaultSettingsIPDirIsCreated(t *testing.T) {
 		t.Fatalf("chmod production parent: %v", err)
 	}
 	_ = os.RemoveAll(platform.SettingsIPDir)
+	// RED: without the packaged tmpfiles entry the default constructor must
+	// fail closed instead of silently creating /var/lib from the gateway uid.
+	if _, err := NewService(Options{
+		TrustPath:  filepath.Join(t.TempDir(), "trust.json"),
+		IntentPath: filepath.Join(t.TempDir(), "apply.json"),
+	}); err == nil {
+		t.Fatal("default constructor accepted a missing production settings dir")
+	}
+	// GREEN: simulate the packaged tmpfiles --create step.
+	if err := os.Mkdir(platform.SettingsIPDir, 0o750); err != nil {
+		t.Fatalf("tmpfiles simulation: %v", err)
+	}
 	service, err := NewService(Options{
 		TrustPath:  filepath.Join(t.TempDir(), "trust.json"),
 		IntentPath: filepath.Join(t.TempDir(), "apply.json"),
 	})
 	if err != nil {
-		t.Fatalf("default service: %v", err)
-	}
-	info, err := os.Stat(platform.SettingsIPDir)
-	if err != nil {
-		t.Fatalf("production settings dir was not created: %v", err)
-	}
-	if info.Mode().Perm() != 0o750 {
-		t.Fatalf("production settings dir mode = %o", info.Mode().Perm())
+		t.Fatalf("default service after tmpfiles: %v", err)
 	}
 	if err := service.PublishSettingsIP(testPlatformIP); err != nil {
 		t.Fatalf("publish to production default path: %v", err)

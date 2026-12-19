@@ -188,15 +188,15 @@ func NewService(options Options) (*Service, error) {
 		lastApplyPath = platform.LastApplyFile
 	}
 	settingsDir := filepath.Dir(settingsIPPath)
-	if err := os.MkdirAll(settingsDir, 0o750); err != nil {
-		return nil, fmt.Errorf("create settings platform_ip directory %s: %w", settingsDir, err)
-	}
-	if err := os.Chmod(settingsDir, 0o750); err != nil {
-		return nil, fmt.Errorf("chmod settings platform_ip directory %s: %w", settingsDir, err)
-	}
+	// The production directory is created by the packaged tmpfiles entry, not
+	// by the gateway process (which runs as uid 1000 and cannot write under
+	// /var/lib). Startup only validates what tmpfiles installed.
 	settingsInfo, err := os.Stat(settingsDir)
 	if err != nil || !settingsInfo.IsDir() {
-		return nil, fmt.Errorf("settings platform_ip directory %s is not a directory", settingsDir)
+		return nil, fmt.Errorf("settings platform_ip directory %s is missing; install the xbits-platform-trust tmpfiles entry: %w", settingsDir, err)
+	}
+	if settingsInfo.Mode().Perm() != 0o750 {
+		return nil, fmt.Errorf("settings platform_ip directory %s must be mode 0750", settingsDir)
 	}
 	if stat, ok := settingsInfo.Sys().(*syscall.Stat_t); ok && stat.Uid != uint32(os.Getuid()) {
 		return nil, fmt.Errorf("settings platform_ip directory %s must be owned by uid %d", settingsDir, os.Getuid())

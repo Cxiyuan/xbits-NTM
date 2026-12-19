@@ -816,6 +816,18 @@ omits them.
    no skip-verification switch. The SPKI SHA-256, serial number and validity are
    recorded for rotation review.
 
+   0. CI and pre-production hosts must provision the same directories from the
+      packaged tmpfiles file before starting the gateway; the process never
+      creates /var/lib itself:
+        groupadd -f xbits-sideband
+        groupadd -f xbits-platform-trust
+        systemd-tmpfiles --create deploy/tmpfiles.d/xbits-platform-trust.conf
+      (if systemd-tmpfiles is unavailable: install -d -o 0 -g 0 -m 0755
+      /var/lib/xbits-ntm; install -d -o 0 -g xbits-sideband -m 0750
+      /etc/xbits-ntm/platform-trust; install -d -o 0 -g xbits-platform-trust -m 2770
+      /var/lib/xbits-ntm/platform-trust; install -d -o 1000 -g xbits-sideband -m 0750
+      /var/lib/xbits-ntm/platform-trust-settings). Startup validates and fails
+      closed if these are missing or have the wrong owner/mode.
    1. Install ownership and modes (tmpfiles.d/xbits-platform-trust.conf):
         d /etc/xbits-ntm/platform-trust 0750 root xbits-sideband -
         d /var/lib/xbits-ntm/platform-trust 2770 root xbits-platform-trust -
